@@ -12,9 +12,10 @@ from aiogram.types import (
 
 router = Router()
 
-# Хранилища включённых режимов: (business_connection_id, chat_id)
-antimat_enabled: set[tuple[str, int]] = set()
-antispam_enabled: set[tuple[str, int]] = set()
+# Хранилища включённых режимов:
+antimat_enabled: set[tuple[str, int]] = set()      # для конкретного чата (bc_id, chat_id)
+antimat_all_connections: set[str] = set()          # глобально для всех чатов (bc_id)
+antimute_enabled: set[tuple[str, int]] = set()     # для конкретного чата (bc_id, chat_id)
 
 # Базовый фильтр мата
 MAT_WORDS = [
@@ -82,10 +83,11 @@ async def open_interaction_category(callback: CallbackQuery):
     text = (
         "👤 <b>Подкатегория: Взаимодействие</b>\n\n"
         "Пиши команды прямо в подключённых чатах:\n\n"
-        "• <code>.antimat</code> — вкл/выкл автоудаление мата\n"
+        "• <code>.antimat</code> — вкл/выкл автоудаление мата в этом чате\n"
+        "• <code>.antimat all</code> — вкл/выкл автоудаление мата <b>ВО ВСЕХ чатах</b>\n"
         "• <code>.spam [кол-во] (текст)</code> — отправить текст несколько раз\n"
         "  <i>Пример: .spam 5 привет</i>\n"
-        "• <code>.antispam</code> — вкл/выкл удаление твоих сообщений "
+        "• <code>.antimute</code> — вкл/выкл удаление твоих сообщений "
         "и переписывание их ботом"
     )
     await callback.message.edit_text(
@@ -107,7 +109,21 @@ async def on_business_message(message: Message, bot: Bot):
     text = message.text.strip()
     text_lower = text.lower()
 
-    # 1. Команда .antimat
+    # 1. Команда .antimat all (глобально для всех чатов)
+    if text_lower == ".antimat all":
+        if bc_id in antimat_all_connections:
+            antimat_all_connections.remove(bc_id)
+            status = "выключен 🔴"
+        else:
+            antimat_all_connections.add(bc_id)
+            status = "включён 🟢"
+        await message.edit_text(
+            f"<b>Антимат для ВСЕХ чатов</b>: {status}",
+            parse_mode="HTML",
+        )
+        return
+
+    # 2. Команда .antimat (только для текущего чата)
     if text_lower == ".antimat":
         if chat_key in antimat_enabled:
             antimat_enabled.remove(chat_key)
@@ -121,21 +137,21 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 2. Команда .antispam
-    if text_lower == ".antispam":
-        if chat_key in antispam_enabled:
-            antispam_enabled.remove(chat_key)
+    # 3. Команда .antimute
+    if text_lower == ".antimute":
+        if chat_key in antimute_enabled:
+            antimute_enabled.remove(chat_key)
             status = "выключен 🔴"
         else:
-            antispam_enabled.add(chat_key)
+            antimute_enabled.add(chat_key)
             status = "включён 🟢"
         await message.edit_text(
-            f"<b>Антиспам</b> для этого чата: {status}",
+            f"<b>Антимут</b> для этого чата: {status}",
             parse_mode="HTML",
         )
         return
 
-    # 3. Команда .spam [кол-во] (текст)
+    # 4. Команда .spam [кол-во] (текст)
     if text_lower.startswith(".spam "):
         parts = text.split(maxsplit=2)
         if len(parts) < 3 or not parts[1].isdigit():
@@ -171,8 +187,8 @@ async def on_business_message(message: Message, bot: Bot):
                 break
         return
 
-    # 4. Работа фильтра .antimat
-    if chat_key in antimat_enabled and MAT_REGEX.search(text):
+    # 5. Работа фильтра .antimat / .antimat all
+    if (chat_key in antimat_enabled or bc_id in antimat_all_connections) and MAT_REGEX.search(text):
         try:
             await bot.delete_business_messages(
                 business_connection_id=bc_id,
@@ -182,8 +198,8 @@ async def on_business_message(message: Message, bot: Bot):
             logging.warning(f"Не удалось удалить мат: {e}")
         return
 
-    # 5. Работа режима .antispam (удаляет сообщение и переписывает его ботом)
-    if chat_key in antispam_enabled:
+    # 6. Работа режима .antimute (удаляет сообщение и переписывает его ботом)
+    if chat_key in antimute_enabled:
         try:
             await bot.delete_business_messages(
                 business_connection_id=bc_id,
@@ -195,4 +211,4 @@ async def on_business_message(message: Message, bot: Bot):
                 business_connection_id=bc_id,
             )
         except Exception as e:
-            logging.warning(f"Ошибка в antispam: {e}")
+            logging.warning(f"Ошибка в antimute: {e}")
