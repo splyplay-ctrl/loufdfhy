@@ -34,7 +34,7 @@ def get_start_menu() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text="🔗 Подключиться",
-                    url="tg://settings",
+                    url="tg://settings//account",
                     style="primary",  # синий
                 )
             ],
