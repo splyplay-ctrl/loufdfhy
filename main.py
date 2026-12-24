@@ -39,7 +39,7 @@ def get_main_menu() -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="👤 Взаимодействие",
+                    text=" Взаимодействие",
                     callback_data="interaction",
                     style="success",
                     icon_custom_emoji_id="5465132084982992158",
