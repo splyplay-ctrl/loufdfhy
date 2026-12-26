@@ -89,14 +89,16 @@ async def back_to_start(callback: CallbackQuery):
 
 @dp.business_connection()
 async def on_business_connection(connection: BusinessConnection, bot: Bot):
-    # Сразу запоминаем владельца этого business_connection_id
+    # Запоминаем владельца и его ЛС для уведомлений (удалённые/изменённые сообщения)
     glavno.bc_owners[connection.id] = connection.user.id
+    glavno.bc_user_chats[connection.id] = connection.user_chat_id
 
     if connection.is_enabled:
         await bot.send_message(
             chat_id=connection.user_chat_id,
             text=(
                 "✅ <b>Аккаунт подключён!</b>\n\n"
+                "Уведомления об удалённых и изменённых сообщениях уже работают автоматически.\n"
                 "Открой <b>Список команд</b>, чтобы посмотреть все функции."
             ),
             reply_markup=get_start_menu(),
