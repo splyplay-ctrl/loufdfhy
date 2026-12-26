@@ -89,6 +89,9 @@ async def back_to_start(callback: CallbackQuery):
 
 @dp.business_connection()
 async def on_business_connection(connection: BusinessConnection, bot: Bot):
+    # Сразу запоминаем владельца этого business_connection_id
+    glavno.bc_owners[connection.id] = connection.user.id
+
     if connection.is_enabled:
         await bot.send_message(
             chat_id=connection.user_chat_id,
