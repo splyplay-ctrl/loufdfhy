@@ -1,10 +1,12 @@
 import asyncio
+import html
 import logging
 import re
 import time
 
 from aiogram import Bot, F, Router
 from aiogram.types import (
+    BusinessMessagesDeleted,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -17,8 +19,14 @@ router = Router()
 antimat_enabled: set[tuple[str, int]] = set()          # (bc_id, chat_id)
 antimat_all_connections: set[str] = set()              # (bc_id)
 antimute_enabled: set[tuple[str, int]] = set()         # (bc_id, chat_id)
-muted_chats: dict[tuple[str, int], float | None] = {}  # (bc_id, chat_id) -> timestamp окончания или None (навсегда)
+muted_chats: dict[tuple[str, int], float | None] = {}  # (bc_id, chat_id) -> timestamp окончания или None
+
 bc_owners: dict[str, int] = {}                         # bc_id -> owner_user_id
+bc_user_chats: dict[str, int] = {}                     # bc_id -> user_chat_id (ЛС владельца для уведомлений)
+
+# Кэш сообщений для отслеживания удалений и изменений:
+# (bc_id, chat_id, message_id) -> {"name": str, "text": str}
+message_cache: dict[tuple[str, int, int], dict[str, str]] = {}
 
 # Базовый фильтр мата
 MAT_WORDS = [
@@ -56,6 +64,28 @@ def format_duration(seconds: int) -> str:
     return f"{seconds} сек."
 
 
+def extract_content(message: Message) -> str:
+    if message.text:
+        return message.text
+    if message.caption:
+        return message.caption
+    if message.photo:
+        return "[Фото]"
+    if message.video:
+        return "[Видео]"
+    if message.voice:
+        return "[Голосовое сообщение]"
+    if message.video_note:
+        return "[Видеосообщение]"
+    if message.sticker:
+        return f"[Стикер {message.sticker.emoji or ''}]".strip()
+    if message.document:
+        return "[Документ]"
+    if message.audio:
+        return "[Аудио]"
+    return "[Медиа/сообщение]"
+
+
 # Меню «Список команд» с подкатегориями
 def get_categories_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
@@ -79,7 +109,6 @@ def get_categories_menu() -> InlineKeyboardMarkup:
     )
 
 
-# Кнопка возврата к списку категорий
 def get_back_to_categories() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -118,7 +147,8 @@ async def open_interaction_category(callback: CallbackQuery):
         "• <code>.antimat all</code> / <code>.антимат все</code> — автоудаление мата <b>ВО ВСЕХ чатах</b>\n"
         "• <code>.spam</code> / <code>.спам</code> <i>[кол-во] (текст)</i> — спам сообщением\n"
         "  <i>Пример: .спам 5 привет</i>\n"
-        "• <code>.antimute</code> / <code>.антимут</code> — удаление твоих сообщений и переписывание их ботом"
+        "• <code>.antimute</code> / <code>.антимут</code> — удаление твоих сообщений и переписывание их ботом\n\n"
+        "🔔 <i>Уведомления об удалённых и изменённых сообщениях во всех чатах работают автоматически.</i>"
     )
     await callback.message.edit_text(
         text,
@@ -127,7 +157,81 @@ async def open_interaction_category(callback: CallbackQuery):
     )
 
 
-# Обработка всех сообщений в подключённых чатах
+# --- Отслеживание УДАЛЁННЫХ сообщений (включено всегда) ---
+@router.deleted_business_messages()
+async def on_deleted_business_messages(event: BusinessMessagesDeleted, bot: Bot):
+    bc_id = event.business_connection_id
+    chat_id = event.chat.id
+    notify_chat_id = bc_user_chats.get(bc_id) or bc_owners.get(bc_id)
+    if not notify_chat_id:
+        return
+
+    for msg_id in event.message_ids:
+        cached = message_cache.pop((bc_id, chat_id, msg_id), None)
+        if not cached:
+            continue
+
+        sender_name = html.escape(cached["name"])
+        msg_text = html.escape(cached["text"])
+
+        notify_text = (
+            f"Сообщение от <b>{sender_name}</b> удалённо\n\n"
+            f"сообщение:\n"
+            f"<blockquote>{msg_text}</blockquote>"
+        )
+        try:
+            await bot.send_message(
+                chat_id=notify_chat_id,
+                text=notify_text,
+                parse_mode="HTML",
+            )
+        except Exception as e:
+            logging.warning(f"Не удалось отправить лог удаления: {e}")
+
+
+# --- Отслеживание ИЗМЕНЁННЫХ сообщений (включено всегда) ---
+@router.edited_business_message()
+async def on_edited_business_message(message: Message, bot: Bot):
+    bc_id = message.business_connection_id
+    if not bc_id:
+        return
+
+    chat_id = message.chat.id
+    msg_id = message.message_id
+    cache_key = (bc_id, chat_id, msg_id)
+    notify_chat_id = bc_user_chats.get(bc_id) or bc_owners.get(bc_id)
+
+    sender_name = message.from_user.full_name if message.from_user else "Неизвестно"
+    new_text = extract_content(message)
+
+    old_cached = message_cache.get(cache_key)
+    message_cache[cache_key] = {"name": sender_name, "text": new_text}
+
+    if not notify_chat_id or not old_cached:
+        return
+
+    old_text = old_cached["text"]
+    if old_text == new_text:
+        return
+
+    notify_text = (
+        f"Сообщение от <b>{html.escape(sender_name)}</b> изменено\n\n"
+        f"было:\n"
+        f"<blockquote>{html.escape(old_text)}</blockquote>\n\n"
+        f"стало:\n"
+        f"<blockquote>{html.escape(new_text)}</blockquote>"
+    )
+    try:
+        await bot.send_message(
+            chat_id=notify_chat_id,
+            text=notify_text,
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        logging.warning(f"Не удалось отправить лог изменения: {e}")
+
+
+# --- Обработка всех сообщений в подключённых чатах ---
 @router.business_message()
 async def on_business_message(message: Message, bot: Bot):
     if not message.business_connection_id:
@@ -137,14 +241,21 @@ async def on_business_message(message: Message, bot: Bot):
     chat_id = message.chat.id
     chat_key = (bc_id, chat_id)
     sender_id = message.from_user.id if message.from_user else None
+    sender_name = message.from_user.full_name if message.from_user else "Неизвестно"
 
-    # Надёжно определяем, от кого пришло сообщение
+    # Сохраняем сообщение в кэш для логов удаления/изменения
+    message_cache[(bc_id, chat_id, message.message_id)] = {
+        "name": sender_name,
+        "text": extract_content(message),
+    }
+
+    # Строго проверяем, принадлежит ли сообщение владельцу именно ЭТОЙ сессии (bc_id)
     is_owner = bc_id in bc_owners and sender_id == bc_owners[bc_id]
 
     text = message.text.strip() if message.text else ""
     text_lower = text.lower()
 
-    # 1. СНАЧАЛА проверяем, не является ли сообщение командой
+    # 1. Проверяем, является ли сообщение командой (чтобы не попадало под мут)
     is_command = text_lower.startswith((
         ".mute", ".мут",
         ".unmute", ".размут",
@@ -172,9 +283,13 @@ async def on_business_message(message: Message, bot: Bot):
     if not text:
         return
 
+    # Команды выполняются только если их написал владелец этой сессии
+    if is_command and bc_id in bc_owners and not is_owner:
+        return
+
     # 3. Команда .mute / .мут [время]
     if text_lower in (".mute", ".мут") or text_lower.startswith((".mute ", ".мут ")):
-        if sender_id:
+        if sender_id and bc_id not in bc_owners:
             bc_owners[bc_id] = sender_id
 
         parts = text.split(maxsplit=1)
@@ -270,7 +385,7 @@ async def on_business_message(message: Message, bot: Bot):
 
     # 8. Команда .antimute / .антимут
     if text_lower in (".antimute", ".антимут"):
-        if sender_id:
+        if sender_id and bc_id not in bc_owners:
             bc_owners[bc_id] = sender_id
         if chat_key in antimute_enabled:
             antimute_enabled.remove(chat_key)
@@ -295,10 +410,9 @@ async def on_business_message(message: Message, bot: Bot):
             )
             return
 
-        count = min(int(parts[1]), 50)  # защита от лимитов Telegram
+        count = min(int(parts[1]), 50)
         spam_text = parts[2]
 
-        # Удаляем исходную команду
         try:
             await bot.delete_business_messages(
                 business_connection_id=bc_id,
@@ -331,7 +445,7 @@ async def on_business_message(message: Message, bot: Bot):
             logging.warning(f"Не удалось удалить мат: {e}")
         return
 
-    # 11. Работа режима .antimute: удаляет сообщение владельца и отправляет его через бота
+    # 11. Работа режима .antimute: удаляет сообщение владельца ЭТОЙ сессии и отправляет через бота
     if chat_key in antimute_enabled and is_owner:
         try:
             await bot.delete_business_messages(
