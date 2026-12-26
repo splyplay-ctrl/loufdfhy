@@ -13,9 +13,10 @@ from aiogram.types import (
 router = Router()
 
 # Хранилища включённых режимов:
-antimat_enabled: set[tuple[str, int]] = set()      # для конкретного чата (bc_id, chat_id)
-antimat_all_connections: set[str] = set()          # глобально для всех чатов (bc_id)
-antimute_enabled: set[tuple[str, int]] = set()     # для конкретного чата (bc_id, chat_id)
+antimat_enabled: set[tuple[str, int]] = set()      # (bc_id, chat_id)
+antimat_all_connections: set[str] = set()          # (bc_id)
+antimute_enabled: set[tuple[str, int]] = set()     # (bc_id, chat_id)
+bc_owners: dict[str, int] = {}                     # bc_id -> owner_user_id
 
 # Базовый фильтр мата
 MAT_WORDS = [
@@ -88,7 +89,7 @@ async def open_interaction_category(callback: CallbackQuery):
         "• <code>.spam [кол-во] (текст)</code> — отправить текст несколько раз\n"
         "  <i>Пример: .spam 5 привет</i>\n"
         "• <code>.antimute</code> — вкл/выкл удаление твоих сообщений "
-        "и переписывание их ботом"
+        "и переписывание их ботом от твоего лица"
     )
     await callback.message.edit_text(
         text,
@@ -108,6 +109,7 @@ async def on_business_message(message: Message, bot: Bot):
     chat_key = (bc_id, chat_id)
     text = message.text.strip()
     text_lower = text.lower()
+    sender_id = message.from_user.id if message.from_user else None
 
     # 1. Команда .antimat all (глобально для всех чатов)
     if text_lower == ".antimat all":
@@ -139,6 +141,8 @@ async def on_business_message(message: Message, bot: Bot):
 
     # 3. Команда .antimute
     if text_lower == ".antimute":
+        if sender_id:
+            bc_owners[bc_id] = sender_id
         if chat_key in antimute_enabled:
             antimute_enabled.remove(chat_key)
             status = "выключен 🔴"
@@ -198,8 +202,8 @@ async def on_business_message(message: Message, bot: Bot):
             logging.warning(f"Не удалось удалить мат: {e}")
         return
 
-    # 6. Работа режима .antimute (удаляет сообщение и переписывает его ботом)
-    if chat_key in antimute_enabled:
+    # 6. Работа режима .antimute: удаляет сообщение владельца и отправляет его через бота
+    if chat_key in antimute_enabled and sender_id == bc_owners.get(bc_id):
         try:
             await bot.delete_business_messages(
                 business_connection_id=bc_id,
