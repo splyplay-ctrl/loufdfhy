@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import re
+import time
 
 from aiogram import Bot, F, Router
 from aiogram.types import (
@@ -13,10 +14,11 @@ from aiogram.types import (
 router = Router()
 
 # Хранилища включённых режимов:
-antimat_enabled: set[tuple[str, int]] = set()      # (bc_id, chat_id)
-antimat_all_connections: set[str] = set()          # (bc_id)
-antimute_enabled: set[tuple[str, int]] = set()     # (bc_id, chat_id)
-bc_owners: dict[str, int] = {}                     # bc_id -> owner_user_id
+antimat_enabled: set[tuple[str, int]] = set()          # (bc_id, chat_id)
+antimat_all_connections: set[str] = set()              # (bc_id)
+antimute_enabled: set[tuple[str, int]] = set()         # (bc_id, chat_id)
+muted_chats: dict[tuple[str, int], float | None] = {}  # (bc_id, chat_id) -> timestamp окончания или None (навсегда)
+bc_owners: dict[str, int] = {}                         # bc_id -> owner_user_id
 
 # Базовый фильтр мата
 MAT_WORDS = [
@@ -28,6 +30,30 @@ MAT_WORDS = [
     "нахуй", "похуй", "заеб", "отъеб", "въеб",
 ]
 MAT_REGEX = re.compile(r"(?i)\b(" + "|".join(MAT_WORDS) + r")")
+
+
+# Парсер времени для .mute (например: 30, 30s, 30с, 5m, 5м, 2h, 2ч)
+def parse_duration(arg: str) -> int | None:
+    match = re.fullmatch(r"(\d+)\s*(s|с|sec|сек|m|м|min|мин|h|ч|hour|час)?", arg.lower())
+    if not match:
+        return None
+    value = int(match.group(1))
+    unit = match.group(2)
+    if not unit or unit in ("s", "с", "sec", "сек"):
+        return value
+    if unit in ("m", "м", "min", "мин"):
+        return value * 60
+    if unit in ("h", "ч", "hour", "час"):
+        return value * 3600
+    return None
+
+
+def format_duration(seconds: int) -> str:
+    if seconds >= 3600 and seconds % 3600 == 0:
+        return f"{seconds // 3600} ч."
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"{seconds // 60} мин."
+    return f"{seconds} сек."
 
 
 # Меню «Список команд» с подкатегориями
@@ -84,12 +110,15 @@ async def open_interaction_category(callback: CallbackQuery):
     text = (
         "👤 <b>Подкатегория: Взаимодействие</b>\n\n"
         "Пиши команды прямо в подключённых чатах:\n\n"
-        "• <code>.antimat</code> — вкл/выкл автоудаление мата в этом чате\n"
-        "• <code>.antimat all</code> — вкл/выкл автоудаление мата <b>ВО ВСЕХ чатах</b>\n"
-        "• <code>.spam [кол-во] (текст)</code> — отправить текст несколько раз\n"
-        "  <i>Пример: .spam 5 привет</i>\n"
-        "• <code>.antimute</code> — вкл/выкл удаление твоих сообщений "
-        "и переписывание их ботом от твоего лица"
+        "• <code>.mute</code> / <code>.мут</code> <i>[время]</i> — удалять все сообщения собеседника\n"
+        "  <i>Примеры: .mute, .mute 30, .мут 5m, .мут 1ч</i>\n"
+        "• <code>.unmute</code> / <code>.размут</code> — снять мут\n"
+        "• <code>.type</code> / <code>.печать</code> <i>(текст)</i> — анимация ввода текста\n"
+        "• <code>.antimat</code> / <code>.антимат</code> — автоудаление мата в этом чате\n"
+        "• <code>.antimat all</code> / <code>.антимат все</code> — автоудаление мата <b>ВО ВСЕХ чатах</b>\n"
+        "• <code>.spam</code> / <code>.спам</code> <i>[кол-во] (текст)</i> — спам сообщением\n"
+        "  <i>Пример: .спам 5 привет</i>\n"
+        "• <code>.antimute</code> / <code>.антимут</code> — удаление твоих сообщений и переписывание их ботом"
     )
     await callback.message.edit_text(
         text,
@@ -101,18 +130,105 @@ async def open_interaction_category(callback: CallbackQuery):
 # Обработка всех сообщений в подключённых чатах
 @router.business_message()
 async def on_business_message(message: Message, bot: Bot):
-    if not message.text or not message.business_connection_id:
+    if not message.business_connection_id:
         return
 
     bc_id = message.business_connection_id
     chat_id = message.chat.id
     chat_key = (bc_id, chat_id)
-    text = message.text.strip()
-    text_lower = text.lower()
     sender_id = message.from_user.id if message.from_user else None
 
-    # 1. Команда .antimat all (глобально для всех чатов)
-    if text_lower == ".antimat all":
+    # --- Проверка .mute (срабатывает на ЛЮБЫЕ сообщения собеседника: текст, фото, стикеры и т.д.) ---
+    if chat_key in muted_chats:
+        expire_at = muted_chats[chat_key]
+        if expire_at is not None and time.time() >= expire_at:
+            del muted_chats[chat_key]
+        elif sender_id and sender_id != bc_owners.get(bc_id):
+            try:
+                await bot.delete_business_messages(
+                    business_connection_id=bc_id,
+                    message_ids=[message.message_id],
+                )
+            except Exception as e:
+                logging.warning(f"Не удалось удалить сообщение в mute: {e}")
+            return
+
+    if not message.text:
+        return
+
+    text = message.text.strip()
+    text_lower = text.lower()
+
+    # 1. Команда .mute / .мут [время]
+    if text_lower in (".mute", ".мут") or text_lower.startswith((".mute ", ".мут ")):
+        if sender_id:
+            bc_owners[bc_id] = sender_id
+
+        parts = text.split(maxsplit=1)
+        if len(parts) == 1:
+            muted_chats[chat_key] = None
+            await message.edit_text(
+                "🔇 <b>Собеседник замьючен</b> (навсегда, до команды <code>.unmute</code> / <code>.размут</code>).",
+                parse_mode="HTML",
+            )
+            return
+
+        duration = parse_duration(parts[1].strip())
+        if duration is None or duration <= 0:
+            await message.edit_text(
+                "❗️ Неверный формат времени.\n"
+                "Примеры: <code>.mute 30</code> (секунды), <code>.mute 5m</code> (минуты), <code>.мут 2ч</code> (часы)",
+                parse_mode="HTML",
+            )
+            return
+
+        muted_chats[chat_key] = time.time() + duration
+        await message.edit_text(
+            f"🔇 <b>Собеседник замьючен</b> на <b>{format_duration(duration)}</b>.",
+            parse_mode="HTML",
+        )
+        return
+
+    # 2. Команда .unmute / .размут
+    if text_lower in (".unmute", ".размут"):
+        if chat_key in muted_chats:
+            del muted_chats[chat_key]
+            await message.edit_text("🔊 <b>Мут снят!</b>", parse_mode="HTML")
+        else:
+            await message.edit_text("ℹ️ Собеседник и так не в муте.")
+        return
+
+    # 3. Команда .type / .печать (текст)
+    if text_lower.startswith((".type ", ".печать ")):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            await message.edit_text(
+                "❗️ Формат: <code>.type (текст)</code> или <code>.печать (текст)</code>",
+                parse_mode="HTML",
+            )
+            return
+
+        orig_text = parts[1].strip()
+        cursor = "▌"
+        typing_text = ""
+
+        for ch in orig_text:
+            typing_text += ch
+            try:
+                await message.edit_text(typing_text + cursor)
+                await asyncio.sleep(0.15)
+            except Exception as e:
+                logging.warning(f"Ошибка в анимации .type: {e}")
+                break
+
+        try:
+            await message.edit_text(orig_text)
+        except Exception:
+            pass
+        return
+
+    # 4. Команда .antimat all / .антимат все
+    if text_lower in (".antimat all", ".антимат все"):
         if bc_id in antimat_all_connections:
             antimat_all_connections.remove(bc_id)
             status = "выключен 🔴"
@@ -125,8 +241,8 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 2. Команда .antimat (только для текущего чата)
-    if text_lower == ".antimat":
+    # 5. Команда .antimat / .антимат
+    if text_lower in (".antimat", ".антимат"):
         if chat_key in antimat_enabled:
             antimat_enabled.remove(chat_key)
             status = "выключен 🔴"
@@ -139,8 +255,8 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 3. Команда .antimute
-    if text_lower == ".antimute":
+    # 6. Команда .antimute / .антимут
+    if text_lower in (".antimute", ".антимут"):
         if sender_id:
             bc_owners[bc_id] = sender_id
         if chat_key in antimute_enabled:
@@ -155,13 +271,13 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 4. Команда .spam [кол-во] (текст)
-    if text_lower.startswith(".spam "):
+    # 7. Команда .spam / .спам [кол-во] (текст)
+    if text_lower.startswith((".spam ", ".спам ")):
         parts = text.split(maxsplit=2)
         if len(parts) < 3 or not parts[1].isdigit():
             await message.edit_text(
                 "❗️ Формат: <code>.spam [кол-во] (текст)</code>\n"
-                "Пример: <code>.spam 5 привет</code>",
+                "Пример: <code>.спам 5 привет</code>",
                 parse_mode="HTML",
             )
             return
@@ -191,7 +307,7 @@ async def on_business_message(message: Message, bot: Bot):
                 break
         return
 
-    # 5. Работа фильтра .antimat / .antimat all
+    # 8. Работа фильтра .antimat / .antimat all
     if (chat_key in antimat_enabled or bc_id in antimat_all_connections) and MAT_REGEX.search(text):
         try:
             await bot.delete_business_messages(
@@ -202,7 +318,7 @@ async def on_business_message(message: Message, bot: Bot):
             logging.warning(f"Не удалось удалить мат: {e}")
         return
 
-    # 6. Работа режима .antimute: удаляет сообщение владельца и отправляет его через бота
+    # 9. Работа режима .antimute: удаляет сообщение владельца и отправляет его через бота
     if chat_key in antimute_enabled and sender_id == bc_owners.get(bc_id):
         try:
             await bot.delete_business_messages(
