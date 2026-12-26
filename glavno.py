@@ -138,12 +138,28 @@ async def on_business_message(message: Message, bot: Bot):
     chat_key = (bc_id, chat_id)
     sender_id = message.from_user.id if message.from_user else None
 
-    # --- Проверка .mute (срабатывает на ЛЮБЫЕ сообщения собеседника: текст, фото, стикеры и т.д.) ---
-    if chat_key in muted_chats:
+    # Надёжно определяем, от кого пришло сообщение
+    is_owner = bc_id in bc_owners and sender_id == bc_owners[bc_id]
+
+    text = message.text.strip() if message.text else ""
+    text_lower = text.lower()
+
+    # 1. СНАЧАЛА проверяем, не является ли сообщение командой
+    is_command = text_lower.startswith((
+        ".mute", ".мут",
+        ".unmute", ".размут",
+        ".type", ".печать",
+        ".antimat", ".антимат",
+        ".antimute", ".антимут",
+        ".spam", ".спам",
+    ))
+
+    # 2. Если это НЕ команда — проверяем .mute (удаляет сообщения собеседника)
+    if not is_command and chat_key in muted_chats:
         expire_at = muted_chats[chat_key]
         if expire_at is not None and time.time() >= expire_at:
             del muted_chats[chat_key]
-        elif sender_id and sender_id != bc_owners.get(bc_id):
+        elif sender_id and not is_owner:
             try:
                 await bot.delete_business_messages(
                     business_connection_id=bc_id,
@@ -153,13 +169,10 @@ async def on_business_message(message: Message, bot: Bot):
                 logging.warning(f"Не удалось удалить сообщение в mute: {e}")
             return
 
-    if not message.text:
+    if not text:
         return
 
-    text = message.text.strip()
-    text_lower = text.lower()
-
-    # 1. Команда .mute / .мут [время]
+    # 3. Команда .mute / .мут [время]
     if text_lower in (".mute", ".мут") or text_lower.startswith((".mute ", ".мут ")):
         if sender_id:
             bc_owners[bc_id] = sender_id
@@ -189,7 +202,7 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 2. Команда .unmute / .размут
+    # 4. Команда .unmute / .размут
     if text_lower in (".unmute", ".размут"):
         if chat_key in muted_chats:
             del muted_chats[chat_key]
@@ -198,7 +211,7 @@ async def on_business_message(message: Message, bot: Bot):
             await message.edit_text("ℹ️ Собеседник и так не в муте.")
         return
 
-    # 3. Команда .type / .печать (текст)
+    # 5. Команда .type / .печать (текст)
     if text_lower.startswith((".type ", ".печать ")):
         parts = text.split(maxsplit=1)
         if len(parts) < 2 or not parts[1].strip():
@@ -227,7 +240,7 @@ async def on_business_message(message: Message, bot: Bot):
             pass
         return
 
-    # 4. Команда .antimat all / .антимат все
+    # 6. Команда .antimat all / .антимат все
     if text_lower in (".antimat all", ".антимат все"):
         if bc_id in antimat_all_connections:
             antimat_all_connections.remove(bc_id)
@@ -241,7 +254,7 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 5. Команда .antimat / .антимат
+    # 7. Команда .antimat / .антимат
     if text_lower in (".antimat", ".антимат"):
         if chat_key in antimat_enabled:
             antimat_enabled.remove(chat_key)
@@ -255,7 +268,7 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 6. Команда .antimute / .антимут
+    # 8. Команда .antimute / .антимут
     if text_lower in (".antimute", ".антимут"):
         if sender_id:
             bc_owners[bc_id] = sender_id
@@ -271,7 +284,7 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 7. Команда .spam / .спам [кол-во] (текст)
+    # 9. Команда .spam / .спам [кол-во] (текст)
     if text_lower.startswith((".spam ", ".спам ")):
         parts = text.split(maxsplit=2)
         if len(parts) < 3 or not parts[1].isdigit():
@@ -307,7 +320,7 @@ async def on_business_message(message: Message, bot: Bot):
                 break
         return
 
-    # 8. Работа фильтра .antimat / .antimat all
+    # 10. Работа фильтра .antimat / .antimat all
     if (chat_key in antimat_enabled or bc_id in antimat_all_connections) and MAT_REGEX.search(text):
         try:
             await bot.delete_business_messages(
@@ -318,8 +331,8 @@ async def on_business_message(message: Message, bot: Bot):
             logging.warning(f"Не удалось удалить мат: {e}")
         return
 
-    # 9. Работа режима .antimute: удаляет сообщение владельца и отправляет его через бота
-    if chat_key in antimute_enabled and sender_id == bc_owners.get(bc_id):
+    # 11. Работа режима .antimute: удаляет сообщение владельца и отправляет его через бота
+    if chat_key in antimute_enabled and is_owner:
         try:
             await bot.delete_business_messages(
                 business_connection_id=bc_id,
