@@ -28,6 +28,19 @@ bc_user_chats: dict[str, int] = {}                     # bc_id -> user_chat_id (
 # (bc_id, chat_id, message_id) -> {"name": str, "text": str}
 message_cache: dict[tuple[str, int, int], dict[str, str]] = {}
 
+# Игнор-листы: сообщения, которые редактировал/удалял сам бот (анимации, .bold, .italic, .spam и т.д.)
+ignored_edits: set[tuple[str, int, int]] = set()       # (bc_id, chat_id, message_id)
+ignored_deletes: set[tuple[str, int, int]] = set()     # (bc_id, chat_id, message_id)
+
+
+def mark_edit_ignored(bc_id: str, chat_id: int, message_id: int) -> None:
+    ignored_edits.add((bc_id, chat_id, message_id))
+
+
+def mark_delete_ignored(bc_id: str, chat_id: int, message_id: int) -> None:
+    ignored_deletes.add((bc_id, chat_id, message_id))
+
+
 # Базовый фильтр мата
 MAT_WORDS = [
     "хуй", "хуе", "хуя", "хуи",
@@ -100,6 +113,13 @@ def get_categories_menu() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
+                    text="✨ Эффекты текста",
+                    callback_data="cat_text_effects",
+                    style="primary",  # синий
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="⬅️ Назад",
                     callback_data="back_to_start",
                     style="danger",  # красный/бордовый
@@ -142,7 +162,6 @@ async def open_interaction_category(callback: CallbackQuery):
         "• <code>.mute</code> / <code>.мут</code> <i>[время]</i> — удалять все сообщения собеседника\n"
         "  <i>Примеры: .mute, .mute 30, .мут 5m, .мут 1ч</i>\n"
         "• <code>.unmute</code> / <code>.размут</code> — снять мут\n"
-        "• <code>.type</code> / <code>.печать</code> <i>(текст)</i> — анимация ввода текста\n"
         "• <code>.antimat</code> / <code>.антимат</code> — автоудаление мата в этом чате\n"
         "• <code>.antimat all</code> / <code>.антимат все</code> — автоудаление мата <b>ВО ВСЕХ чатах</b>\n"
         "• <code>.spam</code> / <code>.спам</code> <i>[кол-во] (текст)</i> — спам сообщением\n"
@@ -167,7 +186,15 @@ async def on_deleted_business_messages(event: BusinessMessagesDeleted, bot: Bot)
         return
 
     for msg_id in event.message_ids:
-        cached = message_cache.pop((bc_id, chat_id, msg_id), None)
+        key = (bc_id, chat_id, msg_id)
+
+        # Пропускаем, если сообщение удалил сам бот (.spam, .antimat, .antimute, .mute)
+        if key in ignored_deletes:
+            ignored_deletes.discard(key)
+            message_cache.pop(key, None)
+            continue
+
+        cached = message_cache.pop(key, None)
         if not cached:
             continue
 
@@ -199,10 +226,16 @@ async def on_edited_business_message(message: Message, bot: Bot):
     chat_id = message.chat.id
     msg_id = message.message_id
     cache_key = (bc_id, chat_id, msg_id)
-    notify_chat_id = bc_user_chats.get(bc_id) or bc_owners.get(bc_id)
 
     sender_name = message.from_user.full_name if message.from_user else "Неизвестно"
     new_text = extract_content(message)
+
+    # Пропускаем, если изменение сделал сам бот (анимация .type, .bold, .italic и др.)
+    if cache_key in ignored_edits:
+        message_cache[cache_key] = {"name": sender_name, "text": new_text}
+        return
+
+    notify_chat_id = bc_user_chats.get(bc_id) or bc_owners.get(bc_id)
 
     old_cached = message_cache.get(cache_key)
     message_cache[cache_key] = {"name": sender_name, "text": new_text}
@@ -259,10 +292,12 @@ async def on_business_message(message: Message, bot: Bot):
     is_command = text_lower.startswith((
         ".mute", ".мут",
         ".unmute", ".размут",
-        ".type", ".печать",
         ".antimat", ".антимат",
         ".antimute", ".антимут",
         ".spam", ".спам",
+        ".type", ".печать",
+        ".bold", ".жирный",
+        ".italic", ".курсив",
     ))
 
     # 2. Если это НЕ команда — проверяем .mute (удаляет сообщения собеседника)
@@ -271,6 +306,7 @@ async def on_business_message(message: Message, bot: Bot):
         if expire_at is not None and time.time() >= expire_at:
             del muted_chats[chat_key]
         elif sender_id and not is_owner:
+            mark_delete_ignored(bc_id, chat_id, message.message_id)
             try:
                 await bot.delete_business_messages(
                     business_connection_id=bc_id,
@@ -293,6 +329,7 @@ async def on_business_message(message: Message, bot: Bot):
             bc_owners[bc_id] = sender_id
 
         parts = text.split(maxsplit=1)
+        mark_edit_ignored(bc_id, chat_id, message.message_id)
         if len(parts) == 1:
             muted_chats[chat_key] = None
             await message.edit_text(
@@ -319,6 +356,7 @@ async def on_business_message(message: Message, bot: Bot):
 
     # 4. Команда .unmute / .размут
     if text_lower in (".unmute", ".размут"):
+        mark_edit_ignored(bc_id, chat_id, message.message_id)
         if chat_key in muted_chats:
             del muted_chats[chat_key]
             await message.edit_text("🔊 <b>Мут снят!</b>", parse_mode="HTML")
@@ -326,37 +364,9 @@ async def on_business_message(message: Message, bot: Bot):
             await message.edit_text("ℹ️ Собеседник и так не в муте.")
         return
 
-    # 5. Команда .type / .печать (текст)
-    if text_lower.startswith((".type ", ".печать ")):
-        parts = text.split(maxsplit=1)
-        if len(parts) < 2 or not parts[1].strip():
-            await message.edit_text(
-                "❗️ Формат: <code>.type (текст)</code> или <code>.печать (текст)</code>",
-                parse_mode="HTML",
-            )
-            return
-
-        orig_text = parts[1].strip()
-        cursor = "▌"
-        typing_text = ""
-
-        for ch in orig_text:
-            typing_text += ch
-            try:
-                await message.edit_text(typing_text + cursor)
-                await asyncio.sleep(0.15)
-            except Exception as e:
-                logging.warning(f"Ошибка в анимации .type: {e}")
-                break
-
-        try:
-            await message.edit_text(orig_text)
-        except Exception:
-            pass
-        return
-
-    # 6. Команда .antimat all / .антимат все
+    # 5. Команда .antimat all / .антимат все
     if text_lower in (".antimat all", ".антимат все"):
+        mark_edit_ignored(bc_id, chat_id, message.message_id)
         if bc_id in antimat_all_connections:
             antimat_all_connections.remove(bc_id)
             status = "выключен 🔴"
@@ -369,8 +379,9 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 7. Команда .antimat / .антимат
+    # 6. Команда .antimat / .антимат
     if text_lower in (".antimat", ".антимат"):
+        mark_edit_ignored(bc_id, chat_id, message.message_id)
         if chat_key in antimat_enabled:
             antimat_enabled.remove(chat_key)
             status = "выключен 🔴"
@@ -383,8 +394,9 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 8. Команда .antimute / .антимут
+    # 7. Команда .antimute / .антимут
     if text_lower in (".antimute", ".антимут"):
+        mark_edit_ignored(bc_id, chat_id, message.message_id)
         if sender_id and bc_id not in bc_owners:
             bc_owners[bc_id] = sender_id
         if chat_key in antimute_enabled:
@@ -399,10 +411,11 @@ async def on_business_message(message: Message, bot: Bot):
         )
         return
 
-    # 9. Команда .spam / .спам [кол-во] (текст)
+    # 8. Команда .spam / .спам [кол-во] (текст)
     if text_lower.startswith((".spam ", ".спам ")):
         parts = text.split(maxsplit=2)
         if len(parts) < 3 or not parts[1].isdigit():
+            mark_edit_ignored(bc_id, chat_id, message.message_id)
             await message.edit_text(
                 "❗️ Формат: <code>.spam [кол-во] (текст)</code>\n"
                 "Пример: <code>.спам 5 привет</code>",
@@ -413,6 +426,7 @@ async def on_business_message(message: Message, bot: Bot):
         count = min(int(parts[1]), 50)
         spam_text = parts[2]
 
+        mark_delete_ignored(bc_id, chat_id, message.message_id)
         try:
             await bot.delete_business_messages(
                 business_connection_id=bc_id,
@@ -434,8 +448,9 @@ async def on_business_message(message: Message, bot: Bot):
                 break
         return
 
-    # 10. Работа фильтра .antimat / .antimat all
+    # 9. Работа фильтра .antimat / .antimat all
     if (chat_key in antimat_enabled or bc_id in antimat_all_connections) and MAT_REGEX.search(text):
+        mark_delete_ignored(bc_id, chat_id, message.message_id)
         try:
             await bot.delete_business_messages(
                 business_connection_id=bc_id,
@@ -445,8 +460,9 @@ async def on_business_message(message: Message, bot: Bot):
             logging.warning(f"Не удалось удалить мат: {e}")
         return
 
-    # 11. Работа режима .antimute: удаляет сообщение владельца ЭТОЙ сессии и отправляет через бота
+    # 10. Работа режима .antimute: удаляет сообщение владельца ЭТОЙ сессии и отправляет через бота
     if chat_key in antimute_enabled and is_owner:
+        mark_delete_ignored(bc_id, chat_id, message.message_id)
         try:
             await bot.delete_business_messages(
                 business_connection_id=bc_id,
