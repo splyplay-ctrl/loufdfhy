@@ -14,8 +14,9 @@ from aiogram.types import (
     Message,
 )
 
-# Подключаем файл с командами и подкатегориями
+# Подключаем файлы с командами и подкатегориями
 import glavno
+import teksteffect
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 BOT_USERNAME = "@SpookyHelperbot"
@@ -51,7 +52,8 @@ def get_start_menu() -> InlineKeyboardMarkup:
 
 dp = Dispatcher()
 
-# Регистрируем роутер из glavno.py
+# Регистрируем роутеры из glavno.py и teksteffect.py
+dp.include_router(teksteffect.router)
 dp.include_router(glavno.router)
 
 
