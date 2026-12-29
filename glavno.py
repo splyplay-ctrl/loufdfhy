@@ -28,7 +28,7 @@ bc_user_chats: dict[str, int] = {}                     # bc_id -> user_chat_id (
 # (bc_id, chat_id, message_id) -> {"name": str, "text": str}
 message_cache: dict[tuple[str, int, int], dict[str, str]] = {}
 
-# Игнор-листы: сообщения, которые редактировал/удалял сам бот (анимации, .bold, .italic, .spam и т.д.)
+# Игнор-листы: сообщения, которые редактировал/удалял сам бот (анимации, .bold, .italic, .spam, .tt, .vp и т.д.)
 ignored_edits: set[tuple[str, int, int]] = set()       # (bc_id, chat_id, message_id)
 ignored_deletes: set[tuple[str, int, int]] = set()     # (bc_id, chat_id, message_id)
 
@@ -51,6 +51,71 @@ MAT_WORDS = [
     "нахуй", "похуй", "заеб", "отъеб", "въеб",
 ]
 MAT_REGEX = re.compile(r"(?i)\b(" + "|".join(MAT_WORDS) + r")")
+
+# Описания команд (показываются при нажатии на маленькие инлайн-кнопки)
+COMMAND_DESCRIPTIONS = {
+    "cmd_mute": (
+        "🔇 <b>.mute / .мут</b>\n\n"
+        "Удаляет все сообщения собеседника в текущем чате.\n"
+        "• Без времени — навсегда до <code>.unmute</code>\n"
+        "• С таймером — например <code>.mute 30</code> (сек), <code>.мут 5m</code> (мин), <code>.мут 1ч</code> (часы)"
+    ),
+    "cmd_unmute": (
+        "🔊 <b>.unmute / .размут</b>\n\n"
+        "Снимает мут с собеседника в текущем чате."
+    ),
+    "cmd_antimat": (
+        "🛡 <b>.antimat / .антимат</b>\n\n"
+        "Включает или выключает автоудаление сообщений с матом в текущем чате."
+    ),
+    "cmd_antimat_all": (
+        "🛡 <b>.antimat all / .антимат все</b>\n\n"
+        "Включает или выключает автоудаление мата <b>во всех</b> подключённых чатах сразу."
+    ),
+    "cmd_spam": (
+        "💬 <b>.spam / .спам</b>\n\n"
+        "Отправляет нужное количество одинаковых сообщений.\n"
+        "Формат: <code>.спам [кол-во] (текст)</code>\n"
+        "Пример: <code>.спам 5 привет</code> (лимит: 50 шт.)"
+    ),
+    "cmd_antimute": (
+        "♻️ <b>.antimute / .антимут</b>\n\n"
+        "Включает/выключает режим: твои сообщения удаляются и сразу переписываются ботом от твоего лица."
+    ),
+    "cmd_type": (
+        "⌨️ <b>.type / .печать</b>\n\n"
+        "Анимация посимвольного ввода текста с курсором.\n"
+        "Формат: <code>.type (текст)</code>"
+    ),
+    "cmd_bold": (
+        "🅱️ <b>.bold / .жирный</b>\n\n"
+        "Превращает твой текст в <b>жирный</b>.\n"
+        "Формат: <code>.bold (текст)</code>"
+    ),
+    "cmd_italic": (
+        "ℹ️ <b>.italic / .курсив</b>\n\n"
+        "Превращает твой текст в <i>курсив</i>.\n"
+        "Формат: <code>.italic (текст)</code>"
+    ),
+    "cmd_tt": (
+        "🎵 <b>.tt / .тикток</b>\n\n"
+        "Парсит и скачивает видео из TikTok без водяного знака и отправляет в чат.\n"
+        "Формат: <code>.tt (ссылка на видео)</code>"
+    ),
+    "cmd_vp": (
+        "⏱ <b>.vp</b>\n\n"
+        "Отправляет исчезающее фото (автоудаление через указанное число секунд).\n"
+        "Формат: прикрепи фото и напиши в подписи <code>.vp [секунды]</code>\n"
+        "Пример: <code>.vp 5</code>"
+    ),
+    "cmd_vpsave": (
+        "💾 <b>.vpsave</b>\n\n"
+        "Сохраняет исчезающее фото/видео в твоё ЛС без таймера.\n"
+        "Формат: ответь на фото/видео и напиши:\n"
+        "• <code>.vpsave</code> — просто удалить твою команду\n"
+        "• <code>.vpsave [текст]</code> — заменить твою команду на указанный текст"
+    ),
+}
 
 
 # Парсер времени для .mute (например: 30, 30s, 30с, 5m, 5м, 2h, 2ч)
@@ -120,6 +185,13 @@ def get_categories_menu() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
+                    text="🎬 Медиа / TikTok",
+                    callback_data="cat_media",
+                    style="success",  # зелёный
+                )
+            ],
+            [
+                InlineKeyboardButton(
                     text="⬅️ Назад",
                     callback_data="back_to_start",
                     style="danger",  # красный/бордовый
@@ -143,6 +215,29 @@ def get_back_to_categories() -> InlineKeyboardMarkup:
     )
 
 
+# Сетка маленьких инлайн-кнопок (как на скриншоте) для «Взаимодействие»
+def get_interaction_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=".mute", callback_data="cmd_mute", style="primary"),
+                InlineKeyboardButton(text=".unmute", callback_data="cmd_unmute", style="success"),
+                InlineKeyboardButton(text=".spam", callback_data="cmd_spam", style="danger"),
+            ],
+            [
+                InlineKeyboardButton(text=".antimat", callback_data="cmd_antimat", style="success"),
+                InlineKeyboardButton(text=".antimute", callback_data="cmd_antimute", style="primary"),
+            ],
+            [
+                InlineKeyboardButton(text=".antimat all", callback_data="cmd_antimat_all", style="danger"),
+            ],
+            [
+                InlineKeyboardButton(text="⬅️ Назад", callback_data="commands_menu", style="danger"),
+            ],
+        ]
+    )
+
+
 @router.callback_query(F.data == "commands_menu")
 async def open_commands_menu(callback: CallbackQuery):
     await callback.answer()
@@ -158,20 +253,40 @@ async def open_interaction_category(callback: CallbackQuery):
     await callback.answer()
     text = (
         "👤 <b>Подкатегория: Взаимодействие</b>\n\n"
-        "Пиши команды прямо в подключённых чатах:\n\n"
-        "• <code>.mute</code> / <code>.мут</code> <i>[время]</i> — удалять все сообщения собеседника\n"
-        "  <i>Примеры: .mute, .mute 30, .мут 5m, .мут 1ч</i>\n"
-        "• <code>.unmute</code> / <code>.размут</code> — снять мут\n"
-        "• <code>.antimat</code> / <code>.антимат</code> — автоудаление мата в этом чате\n"
-        "• <code>.antimat all</code> / <code>.антимат все</code> — автоудаление мата <b>ВО ВСЕХ чатах</b>\n"
-        "• <code>.spam</code> / <code>.спам</code> <i>[кол-во] (текст)</i> — спам сообщением\n"
-        "  <i>Пример: .спам 5 привет</i>\n"
-        "• <code>.antimute</code> / <code>.антимут</code> — удаление твоих сообщений и переписывание их ботом\n\n"
-        "🔔 <i>Уведомления об удалённых и изменённых сообщениях во всех чатах работают автоматически.</i>"
+        "Нажми на кнопку команды, чтобы посмотреть описание:\n"
+        "🔔 <i>Уведомления об удалённых и изменённых сообщениях работают автоматически.</i>"
     )
     await callback.message.edit_text(
         text,
-        reply_markup=get_back_to_categories(),
+        reply_markup=get_interaction_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+# Универсальный обработчик нажатий на маленькие кнопки команд
+@router.callback_query(F.data.startswith("cmd_"))
+async def show_command_info(callback: CallbackQuery):
+    desc = COMMAND_DESCRIPTIONS.get(callback.data)
+    if not desc:
+        await callback.answer("Описание пока не добавлено.", show_alert=True)
+        return
+
+    # Определяем, в какую категорию вернуть кнопку «Назад»
+    if callback.data in ("cmd_type", "cmd_bold", "cmd_italic"):
+        back_cb = "cat_text_effects"
+    elif callback.data in ("cmd_tt", "cmd_vp", "cmd_vpsave"):
+        back_cb = "cat_media"
+    else:
+        back_cb = "cat_interaction"
+
+    await callback.answer()
+    await callback.message.edit_text(
+        desc,
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="⬅️ Назад", callback_data=back_cb, style="danger")]
+            ]
+        ),
         parse_mode="HTML",
     )
 
@@ -188,7 +303,7 @@ async def on_deleted_business_messages(event: BusinessMessagesDeleted, bot: Bot)
     for msg_id in event.message_ids:
         key = (bc_id, chat_id, msg_id)
 
-        # Пропускаем, если сообщение удалил сам бот (.spam, .antimat, .antimute, .mute)
+        # Пропускаем, если сообщение удалил сам бот (.spam, .antimat, .antimute, .mute, .tt, .vp, .vpsave)
         if key in ignored_deletes:
             ignored_deletes.discard(key)
             message_cache.pop(key, None)
@@ -230,7 +345,7 @@ async def on_edited_business_message(message: Message, bot: Bot):
     sender_name = message.from_user.full_name if message.from_user else "Неизвестно"
     new_text = extract_content(message)
 
-    # Пропускаем, если изменение сделал сам бот (анимация .type, .bold, .italic и др.)
+    # Пропускаем, если изменение сделал сам бот
     if cache_key in ignored_edits:
         message_cache[cache_key] = {"name": sender_name, "text": new_text}
         return
@@ -298,6 +413,8 @@ async def on_business_message(message: Message, bot: Bot):
         ".type", ".печать",
         ".bold", ".жирный",
         ".italic", ".курсив",
+        ".tt", ".тикток",
+        ".vp", ".vpsave",
     ))
 
     # 2. Если это НЕ команда — проверяем .mute (удаляет сообщения собеседника)
