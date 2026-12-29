@@ -3,10 +3,19 @@ import logging
 import re
 import time
 
+import aiohttp
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatMemberStatus, ChatType
-from aiogram.filters import ChatMemberUpdatedFilter, IS_NOT_MEMBER, MEMBER
-from aiogram.types import ChatMemberUpdated, ChatPermissions, Message
+from aiogram.filters import Command, ChatMemberUpdatedFilter, IS_NOT_MEMBER, MEMBER
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    ChatMemberUpdated,
+    ChatPermissions,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 router = Router()
 
@@ -20,11 +29,17 @@ message_stats: dict[int, dict[int, int]] = {}
 # Награды: chat_id -> {user_id: [str, ...]}
 user_awards: dict[int, dict[int, list[str]]] = {}
 
+# Описания профилей: chat_id -> {user_id: str}
+user_descriptions: dict[int, dict[int, str]] = {}
+
 # Префиксы / роли (задел на будущее): chat_id -> {user_id: str}
 user_prefixes: dict[int, dict[int, str]] = {}
 
+# РП-команды: chat_id -> {name_lower: {"emoji": str, "action": str}}
+rp_commands: dict[int, dict[str, dict[str, str]]] = {}
+
 # Система модерации (ранги 1..5): chat_id -> {user_id: level}
-# 1 — Мл. модератор (мут, размут)
+# 1 — Мл. модератор (мут, размут, созвать всех)
 # 2 — Модератор (варны, кик)
 # 3 — Ст. модератор (бан, правила)
 # 4 — Зам. создателя (назначение staff 1-3, лимит варнов, награды)
@@ -41,9 +56,7 @@ RANK_NAMES = {
 }
 
 # Варны (предупреждения):
-# chat_id -> {user_id: count}
 user_warns: dict[int, dict[int, int]] = {}
-# chat_id -> max_warns (по умолчанию 3)
 warn_limits: dict[int, int] = {}
 
 # Правила чата: chat_id -> str
@@ -82,7 +95,6 @@ def format_mute_duration(seconds: int) -> str:
 
 
 async def get_user_rank(bot: Bot, chat_id: int, user_id: int) -> int:
-    """Возвращает ранг пользователя (0..5) с учётом прав Telegram и системы модерации."""
     try:
         member = await bot.get_chat_member(chat_id, user_id)
         if member.status == ChatMemberStatus.CREATOR:
@@ -95,6 +107,232 @@ async def get_user_rank(bot: Bot, chat_id: int, user_id: int) -> int:
         return staff_ranks.get(chat_id, {}).get(user_id, 0)
 
 
+async def _fetch_tiktok_video(url: str) -> bytes | None:
+    """Скачивает видео TikTok без водяного знака через tikwm.com."""
+    api_url = "https://www.tikwm.com/api/"
+    async with aiohttp.ClientSession() as session:
+        async with session.post(api_url, data={"url": url}, timeout=20) as resp:
+            if resp.status != 200:
+                return None
+            data = await resp.json()
+            if data.get("code") != 0:
+                return None
+            video_url = data.get("data", {}).get("play")
+            if not video_url:
+                return None
+
+        async with session.get(video_url, timeout=40) as vresp:
+            if vresp.status != 200:
+                return None
+            return await vresp.read()
+
+
+# ============================================================
+# ИНЛАЙН-МЕНЮ /help (не в кучу, по категориям)
+# ============================================================
+def get_help_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🛡 Модерация", callback_data="help_mod"),
+                InlineKeyboardButton(text="👤 Профиль и статы", callback_data="help_profile"),
+            ],
+            [
+                InlineKeyboardButton(text="🎭 РП-команды", callback_data="help_rp"),
+                InlineKeyboardButton(text="🎵 Медиа (.tt)", callback_data="help_media"),
+            ],
+            [
+                InlineKeyboardButton(text="📜 Правила и созыв", callback_data="help_utils"),
+            ],
+        ]
+    )
+
+
+def get_help_back_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="⬅️ Назад в меню", callback_data="help_main")]
+        ]
+    )
+
+
+@router.message(Command("help", "commands"))
+async def cmd_help(message: Message):
+    await message.reply(
+        "📚 <b>Справка по командам бота</b>\n\n"
+        "Выбери нужную категорию ниже:",
+        reply_markup=get_help_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "help_main")
+async def cb_help_main(callback: CallbackQuery):
+    await callback.answer()
+    await callback.message.edit_text(
+        "📚 <b>Справка по командам бота</b>\n\n"
+        "Выбери нужную категорию ниже:",
+        reply_markup=get_help_keyboard(),
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data == "help_mod")
+async def cb_help_mod(callback: CallbackQuery):
+    await callback.answer()
+    text = (
+        "🛡 <b>Модерация чата</b> (ответом на сообщение):\n\n"
+        "• <code>мут [время]</code> — мут (пример: <code>мут 10м</code>, <code>мут 2ч</code>)\n"
+        "• <code>размут</code> — снять мут\n"
+        "• <code>кик</code> — кикнуть участника\n"
+        "• <code>бан</code> — забанить участника\n"
+        "• <code>варн</code> / <code>предупреждение</code> — выдать варн\n"
+        "• <code>снять варн</code> — снять 1 варн\n"
+        "• <code>лимит варнов [число]</code> — сколько варнов до бана (по умолч. 3)\n"
+        "• <code>модер [0-5]</code> — выдать/снять ранг модерации\n"
+        "• <code>/staff</code> — список модераторов чата"
+    )
+    await callback.message.edit_text(text, reply_markup=get_help_back_keyboard(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "help_profile")
+async def cb_help_profile(callback: CallbackQuery):
+    await callback.answer()
+    text = (
+        "👤 <b>Профиль, награды и статистика</b>\n\n"
+        "• <code>профиль</code> — твой профиль (или ответом на чужое сообщение)\n"
+        "• <code>!описание [текст]</code> — установить описание в свой профиль\n"
+        "• <code>наградить [текст]</code> (ответом) — выдать награду (ранг 4+)\n"
+        "• <code>статы</code> / <code>статистика</code> — топ участников по сообщениям"
+    )
+    await callback.message.edit_text(text, reply_markup=get_help_back_keyboard(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "help_rp")
+async def cb_help_rp(callback: CallbackQuery):
+    await callback.answer()
+    text = (
+        "🎭 <b>РП-команды</b>\n\n"
+        "• <code>+рп [название] [смайл] [действие]</code> — создать свою РП-команду\n"
+        "  <i>Пример: +рп баскет 🏀 поиграл в баскетбол с</i>\n"
+        "• <code>-рп [название]</code> — удалить РП-команду\n"
+        "• <code>рп</code> / <code>рп команды</code> — список всех РП-команд чата\n\n"
+        "Чтобы использовать, ответь на сообщение человека и напиши название РП-команды."
+    )
+    await callback.message.edit_text(text, reply_markup=get_help_back_keyboard(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "help_media")
+async def cb_help_media(callback: CallbackQuery):
+    await callback.answer()
+    text = (
+        "🎵 <b>Медиа в чатах</b>\n\n"
+        "• <code>.tt [ссылка]</code> — скачать и прислать видео из TikTok без водяного знака прямо в чат"
+    )
+    await callback.message.edit_text(text, reply_markup=get_help_back_keyboard(), parse_mode="HTML")
+
+
+@router.callback_query(F.data == "help_utils")
+async def cb_help_utils(callback: CallbackQuery):
+    await callback.answer()
+    text = (
+        "📜 <b>Правила и созыв</b>\n\n"
+        "• <code>!правила</code> — показать правила чата\n"
+        "• <code>установить правила [текст]</code> — задать правила (ранг 3+)\n"
+        "• <code>созвать всех</code> / <code>@all</code> — упомянуть участников группы"
+    )
+    await callback.message.edit_text(text, reply_markup=get_help_back_keyboard(), parse_mode="HTML")
+
+
+@router.message(Command("staff"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_staff_list(message: Message, bot: Bot):
+    chat_id = message.chat.id
+    ranks = staff_ranks.get(chat_id, {})
+    members = group_members.get(chat_id, {})
+
+    if not ranks:
+        await message.reply("ℹ️ Локальные модераторы пока не назначены.")
+        return
+
+    lines = ["🛡 <b>Модераторы чата:</b>\n"]
+    for uid, lvl in sorted(ranks.items(), key=lambda x: x[1], reverse=True):
+        name = html.escape(members.get(uid, f"ID {uid}"))
+        lines.append(f"• <b>{name}</b> — {RANK_NAMES.get(lvl, 'Модератор')} ({lvl})")
+    await message.reply("\n".join(lines), parse_mode="HTML")
+
+
+# ============================================================
+# ИНЛАЙН-КНОПКИ ПРОФИЛЯ (Описание / Награды / Назад)
+# ============================================================
+def get_profile_keyboard(target_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📝 Описание", callback_data=f"prof_desc:{target_id}"),
+                InlineKeyboardButton(text="🏆 Награды", callback_data=f"prof_awards:{target_id}"),
+            ],
+            [
+                InlineKeyboardButton(text="👤 Основное", callback_data=f"prof_main:{target_id}"),
+            ],
+        ]
+    )
+
+
+async def _build_profile_main(bot: Bot, chat_id: int, target_id: int, target_name: str) -> str:
+    rank = await get_user_rank(bot, chat_id, target_id)
+    rank_title = RANK_NAMES.get(rank, "Участник")
+    msg_count = message_stats.get(chat_id, {}).get(target_id, 0)
+    warns = user_warns.get(chat_id, {}).get(target_id, 0)
+    max_w = warn_limits.get(chat_id, 3)
+    prefix = user_prefixes.get(chat_id, {}).get(target_id, "нет")
+    awards_count = len(user_awards.get(chat_id, {}).get(target_id, []))
+
+    return (
+        f"👤 <b>Профиль: {html.escape(target_name)}</b>\n\n"
+        f"• <b>Статус:</b> {rank_title} (ранг {rank})\n"
+        f"• <b>Префикс:</b> {html.escape(prefix)}\n"
+        f"• <b>Сообщений в чате:</b> {msg_count}\n"
+        f"• <b>Варны:</b> {warns} / {max_w}\n"
+        f"• <b>Наград:</b> {awards_count}"
+    )
+
+
+@router.callback_query(F.data.startswith(("prof_desc:", "prof_awards:", "prof_main:")))
+async def cb_profile_tabs(callback: CallbackQuery, bot: Bot):
+    await callback.answer()
+    action, uid_str = callback.data.split(":", 1)
+    target_id = int(uid_str)
+    chat_id = callback.message.chat.id
+    target_name = group_members.get(chat_id, {}).get(target_id, f"ID {target_id}")
+
+    if action == "prof_desc":
+        desc = user_descriptions.get(chat_id, {}).get(target_id)
+        if not desc:
+            text = (
+                f"📝 <b>Описание: {html.escape(target_name)}</b>\n\n"
+                "Пока не указано.\n"
+                "<i>Добавить своё можно командой:</i> <code>!описание [текст]</code>"
+            )
+        else:
+            text = f"📝 <b>Описание: {html.escape(target_name)}</b>\n\n{html.escape(desc)}"
+    elif action == "prof_awards":
+        awards = user_awards.get(chat_id, {}).get(target_id, [])
+        if not awards:
+            text = f"🏆 <b>Награды: {html.escape(target_name)}</b>\n\nПока нет наград."
+        else:
+            text = f"🏆 <b>Награды: {html.escape(target_name)}</b>\n\n" + "\n".join(
+                f"• {html.escape(a)}" for a in awards
+            )
+    else:
+        text = await _build_profile_main(bot, chat_id, target_id, target_name)
+
+    await callback.message.edit_text(
+        text,
+        reply_markup=get_profile_keyboard(target_id),
+        parse_mode="HTML",
+    )
+
+
 # 1. Когда бота добавляют в группу — он сам просит сделать его админом и дать все права
 @router.my_chat_member(ChatMemberUpdatedFilter(member_status_changed=IS_NOT_MEMBER >> MEMBER))
 async def on_bot_added_to_group(event: ChatMemberUpdated, bot: Bot):
@@ -105,15 +343,7 @@ async def on_bot_added_to_group(event: ChatMemberUpdated, bot: Bot):
         "👋 Привет! Спасибо, что добавили меня в группу!\n\n"
         "Чтобы я мог модерировать чат, пожалуйста, <b>сделайте меня администратором</b> "
         "и выдайте <b>все права</b> (особенно: удаление сообщений, блокировка и ограничение пользователей).\n\n"
-        "<b>Основные команды:</b>\n"
-        "• <code>бан</code> / <code>кик</code> / <code>мут [время]</code> / <code>размут</code> (ответом на сообщение)\n"
-        "• <code>варн</code> / <code>снять варн</code> / <code>лимит варнов [число]</code>\n"
-        "• <code>модер [1-5]</code> (ответом) — назначить ранг модерации\n"
-        "• <code>наградить [текст]</code> (ответом) — выдать награду\n"
-        "• <code>профиль</code> — твой профиль (или ответом — профиль человека)\n"
-        "• <code>статы</code> / <code>статистика</code> — топ по сообщениям\n"
-        "• <code>!правила</code> / <code>установить правила [текст]</code>\n"
-        "• <code>созвать всех</code> — упомянуть участников группы"
+        "Полный список команд: <code>/help</code>"
     )
     try:
         await bot.send_message(event.chat.id, text, parse_mode="HTML")
@@ -121,13 +351,12 @@ async def on_bot_added_to_group(event: ChatMemberUpdated, bot: Bot):
         logging.warning(f"Не удалось отправить приветствие в группу {event.chat.id}: {e}")
 
 
-# 2. Основной обработчик сообщений в группах: учёт статистики + все команды модерации
+# 2. Основной обработчик сообщений в группах
 @router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def track_and_moderate(message: Message, bot: Bot):
     chat_id = message.chat.id
     sender = message.from_user
 
-    # Запоминаем участника и считаем сообщения
     if sender and not sender.is_bot:
         group_members.setdefault(chat_id, {})[sender.id] = sender.full_name
         stats = message_stats.setdefault(chat_id, {})
@@ -140,24 +369,121 @@ async def track_and_moderate(message: Message, bot: Bot):
     text_lower = text.lower()
 
     # ============================================================
-    # КОМАНДЫ БЕЗ ОБЯЗАТЕЛЬНОГО ОТВЕТА НА СООБЩЕНИЕ
+    # КОМАНДА .tt В ГРУППАХ
     # ============================================================
+    if text_lower.startswith((".tt ", ".тикток ")):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2 or "http" not in parts[1]:
+            await message.reply("❗️ Формат: <code>.tt [ссылка на TikTok]</code>", parse_mode="HTML")
+            return
+        status_msg = await message.reply("⏳ Скачиваю видео из TikTok...")
+        try:
+            video_bytes = await _fetch_tiktok_video(parts[1].strip())
+            if not video_bytes:
+                await status_msg.edit_text("❌ Не удалось скачать видео. Проверь ссылку.")
+                return
+            await status_msg.delete()
+            await message.answer_video(BufferedInputFile(video_bytes, filename="tiktok.mp4"))
+        except Exception as e:
+            logging.warning(f"Ошибка .tt в группе: {e}")
+            try:
+                await status_msg.edit_text("❌ Ошибка при загрузке видео.")
+            except Exception:
+                pass
+        return
 
-    # --- !правила / правила ---
+    # ============================================================
+    # РП-КОМАНДЫ: +рп, -рп, список, использование
+    # ============================================================
+    if text_lower.startswith("+рп "):
+        parts = text.split(maxsplit=3)
+        if len(parts) < 4:
+            await message.reply(
+                "❗️ Формат: <code>+рп [название] [смайл] [действие]</code>\n"
+                "Пример: <code>+рп баскет 🏀 поиграл в баскетбол с</code>",
+                parse_mode="HTML",
+            )
+            return
+        rp_name = parts[1].lower()
+        rp_emoji = parts[2]
+        rp_action = parts[3].strip()
+        rp_commands.setdefault(chat_id, {})[rp_name] = {"emoji": rp_emoji, "action": rp_action}
+        await message.reply(
+            f"✅ РП-команда <b>{html.escape(rp_name)}</b> добавлена! ({rp_emoji})",
+            parse_mode="HTML",
+        )
+        return
+
+    if text_lower.startswith("-рп "):
+        parts = text.split(maxsplit=1)
+        rp_name = parts[1].strip().lower()
+        if rp_commands.get(chat_id, {}).pop(rp_name, None):
+            await message.reply(f"🗑 РП-команда <b>{html.escape(rp_name)}</b> удалена.", parse_mode="HTML")
+        else:
+            await message.reply("ℹ️ Такой РП-команды нет.")
+        return
+
+    if text_lower in ("рп", "рп команды", "список рп"):
+        chat_rp = rp_commands.get(chat_id, {})
+        if not chat_rp:
+            await message.reply(
+                "🎭 В этом чате пока нет РП-команд.\n"
+                "Добавь первую: <code>+рп баскет 🏀 поиграл в баскетбол с</code>",
+                parse_mode="HTML",
+            )
+            return
+        lines = ["🎭 <b>РП-команды чата:</b>\n"]
+        for name, data in chat_rp.items():
+            lines.append(f"• {data['emoji']} <code>{html.escape(name)}</code> — {html.escape(data['action'])}")
+        await message.reply("\n".join(lines), parse_mode="HTML")
+        return
+
+    # Выполнение добавленной РП-команды (в 1 строку, с эмодзи и кликабельными именами)
+    chat_rp = rp_commands.get(chat_id, {})
+    if text_lower in chat_rp:
+        rp = chat_rp[text_lower]
+        actor = f'<a href="tg://user?id={sender.id}">{html.escape(sender.first_name)}</a>'
+        if message.reply_to_message and message.reply_to_message.from_user:
+            target = message.reply_to_message.from_user
+            target_link = f'<a href="tg://user?id={target.id}">{html.escape(target.first_name)}</a>'
+            await message.reply(
+                f"{rp['emoji']} | {actor} {html.escape(rp['action'])} {target_link}",
+                parse_mode="HTML",
+            )
+        else:
+            await message.reply(
+                f"{rp['emoji']} | {actor} {html.escape(rp['action'])}",
+                parse_mode="HTML",
+            )
+        return
+
+    # ============================================================
+    # !описание (для профиля)
+    # ============================================================
+    if text_lower.startswith(("!описание ", "описание ")):
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            await message.reply("❗️ Формат: <code>!описание [текст]</code>", parse_mode="HTML")
+            return
+        user_descriptions.setdefault(chat_id, {})[sender.id] = parts[1].strip()
+        await message.reply("✅ Описание твоего профиля обновлено! Посмотреть: <code>профиль</code>", parse_mode="HTML")
+        return
+
+    # ============================================================
+    # ПРАВИЛА, ЛИМИТ ВАРНОВ, СТАТИСТИКА, ПРОФИЛЬ
+    # ============================================================
     if text_lower in ("!правила", "правила"):
         rules = chat_rules.get(chat_id)
         if not rules:
             await message.reply(
                 "📜 Правила этого чата ещё не установлены.\n"
-                "Модератор (ранг 3+) может задать их командой:\n"
-                "<code>установить правила [текст]</code>",
+                "Модератор (ранг 3+) может задать их командой: <code>установить правила [текст]</code>",
                 parse_mode="HTML",
             )
         else:
             await message.reply(f"📜 <b>Правила чата:</b>\n\n{html.escape(rules)}", parse_mode="HTML")
         return
 
-    # --- установить правила [текст] (ранг 3+) ---
     if text_lower.startswith(("установить правила ", "!установить правила ", "задать правила ")):
         if await get_user_rank(bot, chat_id, sender.id) < 3:
             await message.reply("⛔️ Устанавливать правила может только <b>Ст. модератор (3+)</b> или админ.", parse_mode="HTML")
@@ -170,7 +496,6 @@ async def track_and_moderate(message: Message, bot: Bot):
         await message.reply("✅ <b>Правила чата обновлены!</b> Посмотреть: <code>!правила</code>", parse_mode="HTML")
         return
 
-    # --- лимит варнов [число] / .varn [число] (ранг 4+) ---
     if text_lower.startswith(("лимит варнов ", "варн лимит ", ".varn ", ".варн ")):
         if await get_user_rank(bot, chat_id, sender.id) < 4:
             await message.reply("⛔️ Менять лимит варнов может только <b>Зам. создателя (4+)</b> или создатель чата.", parse_mode="HTML")
@@ -183,7 +508,6 @@ async def track_and_moderate(message: Message, bot: Bot):
         await message.reply(f"⚙️ Новый лимит предупреждений: <b>{arg}</b> (при достижении — бан).", parse_mode="HTML")
         return
 
-    # --- статы / статистика ---
     if text_lower in ("статы", "статистика", "топ", "!статы"):
         stats = message_stats.get(chat_id, {})
         if not stats:
@@ -198,34 +522,15 @@ async def track_and_moderate(message: Message, bot: Bot):
         await message.reply("\n".join(lines), parse_mode="HTML")
         return
 
-    # --- профиль (можно просто написать или ответить на чужое сообщение) ---
     if text_lower in ("профиль", "!профиль", "мой профиль"):
         target = message.reply_to_message.from_user if (message.reply_to_message and message.reply_to_message.from_user) else sender
-        rank = await get_user_rank(bot, chat_id, target.id)
-        rank_title = RANK_NAMES.get(rank, "Участник")
-        msg_count = message_stats.get(chat_id, {}).get(target.id, 0)
-        warns = user_warns.get(chat_id, {}).get(target.id, 0)
-        max_w = warn_limits.get(chat_id, 3)
-        prefix = user_prefixes.get(chat_id, {}).get(target.id, "нет")
-        awards = user_awards.get(chat_id, {}).get(target.id, [])
-        awards_text = ", ".join(html.escape(a) for a in awards) if awards else "пока нет"
-
-        profile_text = (
-            f"👤 <b>Профиль: {html.escape(target.full_name)}</b>\n\n"
-            f"• <b>Статус:</b> {rank_title} (ранг {rank})\n"
-            f"• <b>Префикс:</b> {html.escape(prefix)}\n"
-            f"• <b>Сообщений в чате:</b> {msg_count}\n"
-            f"• <b>Варны:</b> {warns} / {max_w}\n"
-            f"• <b>Награды:</b> {awards_text}"
-        )
-        await message.reply(profile_text, parse_mode="HTML")
+        profile_text = await _build_profile_main(bot, chat_id, target.id, target.full_name)
+        await message.reply(profile_text, reply_markup=get_profile_keyboard(target.id), parse_mode="HTML")
         return
 
     # ============================================================
-    # КОМАНДЫ, КОТОРЫЕ РАБОТАЮТ ОТВЕТОМ НА СООБЩЕНИЕ
+    # КОМАНДЫ МОДЕРАЦИИ (ОТВЕТОМ НА СООБЩЕНИЕ)
     # ============================================================
-
-    # --- модер [1-5] / staff [1-5] (назначить ранг модерации) ---
     if text_lower.startswith(("модер ", "ранг ", "staff ")):
         if not message.reply_to_message or not message.reply_to_message.from_user:
             await message.reply("❗️ Ответь на сообщение пользователя: <code>модер [0-5]</code>", parse_mode="HTML")
@@ -260,7 +565,7 @@ async def track_and_moderate(message: Message, bot: Bot):
             )
         return
 
-    # --- наградить [текст] (ранг 4+) ---
+    # --- наградить (текст) — в 1 строку с красивым оформлением и эмодзи ---
     if text_lower.startswith(("наградить ", "награда ")):
         if not message.reply_to_message or not message.reply_to_message.from_user:
             await message.reply("❗️ Ответь на сообщение пользователя: <code>наградить [текст награды]</code>", parse_mode="HTML")
@@ -275,13 +580,13 @@ async def track_and_moderate(message: Message, bot: Bot):
         award = parts[1].strip()
         target = message.reply_to_message.from_user
         user_awards.setdefault(chat_id, {}).setdefault(target.id, []).append(award)
+        target_link = f'<a href="tg://user?id={target.id}">{html.escape(target.first_name)}</a>'
         await message.reply(
-            f"🏆 Пользователь <b>{html.escape(target.full_name)}</b> получил награду: <b>{html.escape(award)}</b>!",
+            f"🏆 <b>{target_link}</b> получает награду: «<b>{html.escape(award)}</b>» ✨",
             parse_mode="HTML",
         )
         return
 
-    # --- варн / предупреждение (ранг 2+) ---
     if text_lower in ("варн", "предупреждение"):
         if not message.reply_to_message or not message.reply_to_message.from_user:
             await message.reply("❗️ Ответь на сообщение пользователя командой <code>варн</code>.", parse_mode="HTML")
@@ -314,7 +619,6 @@ async def track_and_moderate(message: Message, bot: Bot):
             )
         return
 
-    # --- снять варн (ранг 2+) ---
     if text_lower in ("снять варн", "разварн"):
         if not message.reply_to_message or not message.reply_to_message.from_user:
             await message.reply("❗️ Ответь на сообщение пользователя командой <code>снять варн</code>.", parse_mode="HTML")
@@ -336,7 +640,6 @@ async def track_and_moderate(message: Message, bot: Bot):
         )
         return
 
-    # --- кик (ранг 2+) ---
     if text_lower == "кик":
         if not message.reply_to_message or not message.reply_to_message.from_user:
             await message.reply("❗️ Ответь на сообщение пользователя, которого нужно кикнуть.")
@@ -354,7 +657,6 @@ async def track_and_moderate(message: Message, bot: Bot):
             await message.reply("❌ Не удалось кикнуть. Проверь, что я админ с правом блокировки.")
         return
 
-    # --- бан (ранг 3+) ---
     if text_lower == "бан":
         if not message.reply_to_message or not message.reply_to_message.from_user:
             await message.reply("❗️ Ответь на сообщение пользователя, которого нужно забанить.")
@@ -371,7 +673,6 @@ async def track_and_moderate(message: Message, bot: Bot):
             await message.reply("❌ Не удалось забанить. Проверь, что я администратор с правом блокировки.")
         return
 
-    # --- мут [время] (ранг 1+) ---
     if text_lower == "мут" or text_lower.startswith("мут "):
         if not message.reply_to_message or not message.reply_to_message.from_user:
             await message.reply(
@@ -413,7 +714,6 @@ async def track_and_moderate(message: Message, bot: Bot):
             await message.reply("❌ Не удалось выдать мут. Проверь, что я администратор с правом ограничения пользователей.")
         return
 
-    # --- размут (ранг 1+) ---
     if text_lower == "размут":
         if not message.reply_to_message or not message.reply_to_message.from_user:
             await message.reply("❗️ Ответь на сообщение пользователя, которого нужно размутить.")
