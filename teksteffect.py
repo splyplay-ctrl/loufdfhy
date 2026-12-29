@@ -3,11 +3,31 @@ import html
 import logging
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 
 import glavno
 
 router = Router()
+
+
+def get_text_effects_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text=".type", callback_data="cmd_type", style="primary"),
+                InlineKeyboardButton(text=".bold", callback_data="cmd_bold", style="success"),
+                InlineKeyboardButton(text=".italic", callback_data="cmd_italic", style="primary"),
+            ],
+            [
+                InlineKeyboardButton(text="⬅️ Назад", callback_data="commands_menu", style="danger"),
+            ],
+        ]
+    )
 
 
 @router.callback_query(F.data == "cat_text_effects")
@@ -15,14 +35,11 @@ async def open_text_effects_category(callback: CallbackQuery):
     await callback.answer()
     text = (
         "✨ <b>Подкатегория: Эффекты текста</b>\n\n"
-        "Пиши команды прямо в подключённых чатах:\n\n"
-        "• <code>.type</code> / <code>.печать</code> <i>(текст)</i> — анимация ввода текста\n"
-        "• <code>.bold</code> / <code>.жирный</code> <i>(текст)</i> — сделать текст <b>жирным</b>\n"
-        "• <code>.italic</code> / <code>.курсив</code> <i>(текст)</i> — сделать текст <i>курсивом</i>"
+        "Нажми на кнопку команды, чтобы посмотреть описание:"
     )
     await callback.message.edit_text(
         text,
-        reply_markup=glavno.get_back_to_categories(),
+        reply_markup=get_text_effects_keyboard(),
         parse_mode="HTML",
     )
 
