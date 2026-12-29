@@ -3,25 +3,17 @@ import html
 import logging
 
 from aiogram import Bot, F, Router
-from aiogram.enums import ChatMemberStatus, ChatType
+from aiogram.enums import ChatType
 from aiogram.types import Message
 
-from groups.moderation import group_members
+from groups.moderation import get_user_rank, group_members
 
 router = Router()
 
 
-async def _is_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
-    try:
-        member = await bot.get_chat_member(chat_id, user_id)
-        return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR)
-    except Exception:
-        return False
-
-
 @router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
-    F.text.lower().in_({"созвать всех", "созвать", "all", "@all"}),
+    F.text.func(lambda t: bool(t) and t.strip().lower() in {"созвать всех", "созвать", "all", "@all", "общий сбор"}),
 )
 async def cmd_call_all(message: Message, bot: Bot):
     chat_id = message.chat.id
@@ -29,11 +21,11 @@ async def cmd_call_all(message: Message, bot: Bot):
     if not sender:
         return
 
-    if not await _is_admin(bot, chat_id, sender.id):
-        await message.reply("⛔️ Команда <b>созвать всех</b> доступна только администраторам.", parse_mode="HTML")
+    if await get_user_rank(bot, chat_id, sender.id) < 1:
+        await message.reply("⛔️ Команда <b>созвать всех</b> доступна только модераторам и админам.", parse_mode="HTML")
         return
 
-    # Собираем всех админов + всех, кто писал в чат с момента запуска бота
+    # Собираем всех админов + всех, кто писал в чат после запуска бота
     mentions: dict[int, str] = {}
     try:
         admins = await bot.get_chat_administrators(chat_id)
@@ -50,7 +42,6 @@ async def cmd_call_all(message: Message, bot: Bot):
         await message.reply("ℹ️ Пока нет известных участников для упоминания.")
         return
 
-    # Отправляем упоминания пачками по 5 человек, чтобы Telegram не обрезал уведомления
     items = list(mentions.items())
     chunk_size = 5
     for i in range(0, len(items), chunk_size):
