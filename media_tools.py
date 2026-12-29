@@ -134,64 +134,35 @@ async def on_media_command(message: Message, bot: Bot):
                 pass
         return
 
-    # 2. Команда .vp [секунды] (с прикреплённым фото)
-    if raw_lower.startswith(".vp") and not raw_lower.startswith(".vpsave"):
-        if not message.photo:
-            glavno.mark_edit_ignored(bc_id, chat_id, message.message_id)
-            await message.edit_text(
-                "❗️ Прикрепи фото и напиши в подписи <code>.vp [секунды]</code>",
-                parse_mode="HTML",
-            )
-            return
-
-        parts = raw.split(maxsplit=1)
-        if len(parts) < 2 or not parts[1].strip().isdigit():
-            glavno.mark_edit_ignored(bc_id, chat_id, message.message_id)
-            await message.edit_caption(
-                caption="❗️ Укажи время в секундах. Пример: <code>.vp 5</code>",
-                parse_mode="HTML",
-            )
-            return
-
-        seconds = max(1, min(int(parts[1].strip()), 3600))
-        photo_id = message.photo[-1].file_id
-
-        # Удаляем исходную команду с фото и отправляем исчезающее фото с таймером
-        glavno.mark_delete_ignored(bc_id, chat_id, message.message_id)
-        try:
-            await bot.delete_business_messages(
-                business_connection_id=bc_id,
-                message_ids=[message.message_id],
-            )
-        except Exception:
-            pass
-
-        sent = await bot.send_photo(
-            chat_id=chat_id,
-            photo=photo_id,
-            has_spoiler=True,
-            business_connection_id=bc_id,
+    # 2. Команда .vp (нативное «Один просмотр» / секретное фото или видео от Telegram)
+    # ВАЖНО: В официальном Telegram Bot API нет параметра ttl_seconds для send_photo/send_video.
+    # Нативную метку «Один просмотр» (как на скриншоте) можно отправить только через MTProto (userbot: Telethon/Pyrogram).
+    if raw_lower == ".vp" or (raw_lower.startswith(".vp ") and not raw_lower.startswith(".vpsave")):
+        glavno.mark_edit_ignored(bc_id, chat_id, message.message_id)
+        text = (
+            "⚠️ <b>Ограничение Telegram Bot API</b>\n\n"
+            "Отправить <b>нативное секретное фото/видео «Один просмотр»</b> "
+            "(с таймером после открытия, как в меню Telegram) через обычного бота нельзя — "
+            "Telegram Bot API не поддерживает параметр <code>ttl_seconds</code>.\n\n"
+            "Такое сообщение можно отправить либо вручную (нажать на иконку таймера при отправке), "
+            "либо через юзербота на <b>Pyrogram / Telethon</b> (MTProto)."
         )
-
-        # Планируем автоудаление через указанное число секунд
-        async def _delete_later(b_id: str, c_id: int, m_id: int, delay: int):
-            await asyncio.sleep(delay)
-            glavno.mark_delete_ignored(b_id, c_id, m_id)
-            try:
-                await bot.delete_business_messages(
-                    business_connection_id=b_id,
-                    message_ids=[m_id],
-                )
-            except Exception as err:
-                logging.warning(f"Не удалось удалить .vp фото: {err}")
-
-        asyncio.create_task(_delete_later(bc_id, chat_id, sent.message_id, seconds))
+        try:
+            if message.photo or message.video:
+                await message.edit_caption(caption=text, parse_mode="HTML")
+            else:
+                await message.edit_text(text, parse_mode="HTML")
+        except Exception as e:
+            logging.warning(f"Ошибка в .vp: {e}")
         return
 
     # 3. Команда .vpsave [текст замены] (в ответ на фото/видео)
+    # ВАЖНО: Через Bot API обычное фото/видео сохраняется и пересылается в ЛС.
+    # Если это нативное «Один просмотр» (protect_content / ttl), Bot API не всегда отдаёт file_id,
+    # поэтому мы добавляем подробное логирование ошибки, если Telegram не отдаст файл.
     if raw_lower == ".vpsave" or raw_lower.startswith(".vpsave "):
         reply = message.reply_to_message
-        if not reply or (not reply.photo and not reply.video):
+        if not reply or (not reply.photo and not reply.video and not reply.video_note and not reply.voice):
             glavno.mark_edit_ignored(bc_id, chat_id, message.message_id)
             await message.edit_text(
                 "❗️ Ответь на фото или видео командой <code>.vpsave</code> (или <code>.vpsave текст</code>).",
@@ -220,20 +191,53 @@ async def on_media_command(message: Message, bot: Bot):
             except Exception as e:
                 logging.warning(f"Не удалось удалить команду .vpsave: {e}")
 
-        # Сохраняем медиа в ЛС владельцу без исчезания
+        # Сохраняем медиа в ЛС владельцу
         if notify_chat_id:
             try:
                 if reply.photo:
+                    file_id = reply.photo[-1].file_id
+                    file = await bot.get_file(file_id)
+                    data = await bot.download_file(file.file_path)
                     await bot.send_photo(
                         chat_id=notify_chat_id,
-                        photo=reply.photo[-1].file_id,
+                        photo=BufferedInputFile(data.read(), filename="saved.jpg"),
                         caption="💾 Сохранённое фото",
                     )
                 elif reply.video:
+                    file_id = reply.video.file_id
+                    file = await bot.get_file(file_id)
+                    data = await bot.download_file(file.file_path)
                     await bot.send_video(
                         chat_id=notify_chat_id,
-                        video=reply.video.file_id,
+                        video=BufferedInputFile(data.read(), filename="saved.mp4"),
                         caption="💾 Сохранённое видео",
                     )
+                elif reply.video_note:
+                    file_id = reply.video_note.file_id
+                    file = await bot.get_file(file_id)
+                    data = await bot.download_file(file.file_path)
+                    await bot.send_video_note(
+                        chat_id=notify_chat_id,
+                        video_note=BufferedInputFile(data.read(), filename="saved_note.mp4"),
+                    )
+                elif reply.voice:
+                    file_id = reply.voice.file_id
+                    file = await bot.get_file(file_id)
+                    data = await bot.download_file(file.file_path)
+                    await bot.send_voice(
+                        chat_id=notify_chat_id,
+                        voice=BufferedInputFile(data.read(), filename="saved_voice.ogg"),
+                        caption="💾 Сохранённое голосовое",
+                    )
             except Exception as e:
-                logging.warning(f"Не удалось отправить сохранённое медиа в ЛС: {e}")
+                logging.warning(f"Не удалось сохранить медиа в .vpsave: {e}")
+                try:
+                    await bot.send_message(
+                        chat_id=notify_chat_id,
+                        text=(
+                            "⚠️ Не удалось скачать этот медиафайл через Bot API "
+                            "(для защищённых фото «Один просмотр» Telegram блокирует выгрузку ботам)."
+                        ),
+                    )
+                except Exception:
+                    pass
