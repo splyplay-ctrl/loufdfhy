@@ -19,15 +19,14 @@ import glavno
 import teksteffect
 import media_tools
 
-# Подключаем модули из новой папки groups/
-from groups import moderation as groups_mod
+# Подключаем модули из папки groups/
 from groups import callall as groups_callall
+from groups import moderation as groups_mod
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 BOT_USERNAME = "@SpookyHelperbot"
 
 
-# Главное меню (после старта)
 def get_start_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -40,15 +39,15 @@ def get_start_menu() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text="🔗 Подключиться",
-                    url="tg://settings/edit",  # прямой переход в раздел «Аккаунт»
-                    style="primary",  # синий
+                    url="tg://settings/edit",
+                    style="primary",
                 )
             ],
             [
                 InlineKeyboardButton(
                     text="📚 Список команд",
                     callback_data="commands_menu",
-                    style="success",  # зелёный
+                    style="success",
                 )
             ],
         ]
@@ -57,11 +56,11 @@ def get_start_menu() -> InlineKeyboardMarkup:
 
 dp = Dispatcher()
 
-# Регистрируем роутеры групп (работают во всех группах, куда добавили бота)
-dp.include_router(groups_mod.router)
+# ВАЖНО: callall.router подключаем ПЕРВЫМ, чтобы его не перехватывал общий хендлер в moderation.py
 dp.include_router(groups_callall.router)
+dp.include_router(groups_mod.router)
 
-# Регистрируем роутеры бизнес-бота
+# Роутеры бизнес-бота
 dp.include_router(media_tools.router)
 dp.include_router(teksteffect.router)
 dp.include_router(glavno.router)
@@ -76,7 +75,7 @@ async def cmd_start(message: Message):
         f"<code>{BOT_USERNAME}</code>\n"
         "2. Нажми кнопку <b>«Подключиться»</b> (откроется раздел <b>Аккаунт</b>)\n"
         "3. Зайди в <b>Автоматизация чатов</b> и вставь скопированный юзернейм\n\n"
-        "<i>Также меня можно добавить в любую группу — я сам попрошу права администратора и буду работать как модератор (бан, мут, созвать всех).</i>"
+        "<i>Также меня можно добавить в любую группу — я сам попрошу права администратора и буду работать как модератор.</i>"
     )
     await message.answer(
         text,
