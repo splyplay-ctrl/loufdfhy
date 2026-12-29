@@ -6,6 +6,7 @@ import sys
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
 from aiogram.types import (
+    BotCommand,
     BusinessConnection,
     CallbackQuery,
     CopyTextButton,
@@ -121,12 +122,23 @@ async def on_business_connection(connection: BusinessConnection, bot: Bot):
         )
 
 
+async def set_bot_commands(bot: Bot):
+    # Всплывающее меню команд при вводе «/» в Telegram (как на скрине с /help, /staff)
+    commands = [
+        BotCommand(command="help", description="Показывает все команды по категориям"),
+        BotCommand(command="commands", description="Краткий список команд чата"),
+        BotCommand(command="staff", description="Список модераторов в чате"),
+    ]
+    await bot.set_my_commands(commands)
+
+
 async def main():
     if not BOT_TOKEN:
         logging.error("BOT_TOKEN не найден! Проверь Variables на Railway.")
         return
 
     bot = Bot(token=BOT_TOKEN)
+    await set_bot_commands(bot)
     await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
 
