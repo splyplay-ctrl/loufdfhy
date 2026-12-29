@@ -14,10 +14,14 @@ from aiogram.types import (
     Message,
 )
 
-# Подключаем файлы с командами и подкатегориями
+# Подключаем файлы из основной папки
 import glavno
 import teksteffect
 import media_tools
+
+# Подключаем модули из новой папки groups/
+from groups import moderation as groups_mod
+from groups import callall as groups_callall
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 BOT_USERNAME = "@SpookyHelperbot"
@@ -53,7 +57,11 @@ def get_start_menu() -> InlineKeyboardMarkup:
 
 dp = Dispatcher()
 
-# Регистрируем роутеры из всех модулей
+# Регистрируем роутеры групп (работают во всех группах, куда добавили бота)
+dp.include_router(groups_mod.router)
+dp.include_router(groups_callall.router)
+
+# Регистрируем роутеры бизнес-бота
 dp.include_router(media_tools.router)
 dp.include_router(teksteffect.router)
 dp.include_router(glavno.router)
@@ -63,12 +71,12 @@ dp.include_router(glavno.router)
 async def cmd_start(message: Message):
     text = (
         f"Привет, <b>{message.from_user.first_name}</b>! 👋\n\n"
-        "Я твой бот-помощник. Чтобы я работал в твоих чатах, подключи меня:\n\n"
+        "Я твой бот-помощник. Чтобы я работал в твоих личных чатах, подключи меня:\n\n"
         "1. Нажми кнопку <b>«Скопировать юзернейм»</b> ниже — скопируется "
         f"<code>{BOT_USERNAME}</code>\n"
         "2. Нажми кнопку <b>«Подключиться»</b> (откроется раздел <b>Аккаунт</b>)\n"
         "3. Зайди в <b>Автоматизация чатов</b> и вставь скопированный юзернейм\n\n"
-        "<i>После этого я сразу напишу, что аккаунт подключён.</i>"
+        "<i>Также меня можно добавить в любую группу — я сам попрошу права администратора и буду работать как модератор (бан, мут, созвать всех).</i>"
     )
     await message.answer(
         text,
@@ -93,7 +101,6 @@ async def back_to_start(callback: CallbackQuery):
 
 @dp.business_connection()
 async def on_business_connection(connection: BusinessConnection, bot: Bot):
-    # Запоминаем владельца и его ЛС для уведомлений (удалённые/изменённые сообщения)
     glavno.bc_owners[connection.id] = connection.user.id
     glavno.bc_user_chats[connection.id] = connection.user_chat_id
 
