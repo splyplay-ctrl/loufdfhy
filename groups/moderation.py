@@ -17,6 +17,8 @@ from aiogram.types import (
     Message,
 )
 
+from groups.rp import handle_rp_message
+
 router = Router()
 
 # Хранилище всех участников, которые писали в группе (для созыва и статистики)
@@ -34,9 +36,6 @@ user_descriptions: dict[int, dict[int, str]] = {}
 
 # Префиксы / роли (задел на будущее): chat_id -> {user_id: str}
 user_prefixes: dict[int, dict[int, str]] = {}
-
-# РП-команды: chat_id -> {name_lower: {"emoji": str, "action": str}}
-rp_commands: dict[int, dict[str, dict[str, str]]] = {}
 
 # Система модерации (ранги 1..5): chat_id -> {user_id: level}
 # 1 — Мл. модератор (мут, размут, созвать всех)
@@ -393,68 +392,9 @@ async def track_and_moderate(message: Message, bot: Bot):
         return
 
     # ============================================================
-    # РП-КОМАНДЫ: +рп, -рп, список, использование
+    # РП-КОМАНДЫ (вынесены в groups/rp.py)
     # ============================================================
-    if text_lower.startswith("+рп "):
-        parts = text.split(maxsplit=3)
-        if len(parts) < 4:
-            await message.reply(
-                "❗️ Формат: <code>+рп [название] [смайл] [действие]</code>\n"
-                "Пример: <code>+рп баскет 🏀 поиграл в баскетбол с</code>",
-                parse_mode="HTML",
-            )
-            return
-        rp_name = parts[1].lower()
-        rp_emoji = parts[2]
-        rp_action = parts[3].strip()
-        rp_commands.setdefault(chat_id, {})[rp_name] = {"emoji": rp_emoji, "action": rp_action}
-        await message.reply(
-            f"✅ РП-команда <b>{html.escape(rp_name)}</b> добавлена! ({rp_emoji})",
-            parse_mode="HTML",
-        )
-        return
-
-    if text_lower.startswith("-рп "):
-        parts = text.split(maxsplit=1)
-        rp_name = parts[1].strip().lower()
-        if rp_commands.get(chat_id, {}).pop(rp_name, None):
-            await message.reply(f"🗑 РП-команда <b>{html.escape(rp_name)}</b> удалена.", parse_mode="HTML")
-        else:
-            await message.reply("ℹ️ Такой РП-команды нет.")
-        return
-
-    if text_lower in ("рп", "рп команды", "список рп"):
-        chat_rp = rp_commands.get(chat_id, {})
-        if not chat_rp:
-            await message.reply(
-                "🎭 В этом чате пока нет РП-команд.\n"
-                "Добавь первую: <code>+рп баскет 🏀 поиграл в баскетбол с</code>",
-                parse_mode="HTML",
-            )
-            return
-        lines = ["🎭 <b>РП-команды чата:</b>\n"]
-        for name, data in chat_rp.items():
-            lines.append(f"• {data['emoji']} <code>{html.escape(name)}</code> — {html.escape(data['action'])}")
-        await message.reply("\n".join(lines), parse_mode="HTML")
-        return
-
-    # Выполнение добавленной РП-команды (в 1 строку, с эмодзи и кликабельными именами)
-    chat_rp = rp_commands.get(chat_id, {})
-    if text_lower in chat_rp:
-        rp = chat_rp[text_lower]
-        actor = f'<a href="tg://user?id={sender.id}">{html.escape(sender.first_name)}</a>'
-        if message.reply_to_message and message.reply_to_message.from_user:
-            target = message.reply_to_message.from_user
-            target_link = f'<a href="tg://user?id={target.id}">{html.escape(target.first_name)}</a>'
-            await message.reply(
-                f"{rp['emoji']} | {actor} {html.escape(rp['action'])} {target_link}",
-                parse_mode="HTML",
-            )
-        else:
-            await message.reply(
-                f"{rp['emoji']} | {actor} {html.escape(rp['action'])}",
-                parse_mode="HTML",
-            )
+    if await handle_rp_message(message):
         return
 
     # ============================================================
