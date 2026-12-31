@@ -57,14 +57,15 @@ def get_start_menu() -> InlineKeyboardMarkup:
 
 dp = Dispatcher()
 
-# ВАЖНО: callall.router подключаем ПЕРВЫМ, чтобы его не перехватывал общий хендлер в moderation.py
-dp.include_router(groups_callall.router)
-dp.include_router(groups_mod.router)
-
-# Роутеры бизнес-бота
+# 1. Роутеры бизнес-бота (личные чаты / Автоматизация чатов)
+# Подключаем первыми и строго по business_message, чтобы не конфликтовали с группами
 dp.include_router(media_tools.router)
 dp.include_router(teksteffect.router)
 dp.include_router(glavno.router)
+
+# 2. Роутеры групп (callall подключаем до moderation, чтобы общий хендлер его не перехватывал)
+dp.include_router(groups_callall.router)
+dp.include_router(groups_mod.router)
 
 
 @dp.message(CommandStart())
@@ -123,7 +124,6 @@ async def on_business_connection(connection: BusinessConnection, bot: Bot):
 
 
 async def set_bot_commands(bot: Bot):
-    # Всплывающее меню команд при вводе «/» в Telegram (как на скрине с /help, /staff)
     commands = [
         BotCommand(command="help", description="Показывает все команды по категориям"),
         BotCommand(command="commands", description="Краткий список команд чата"),
@@ -140,7 +140,21 @@ async def main():
     bot = Bot(token=BOT_TOKEN)
     await set_bot_commands(bot)
     await bot.delete_webhook(drop_pending_updates=True)
-    await dp.start_polling(bot)
+
+    # ВАЖНО: явно указываем allowed_updates, чтобы Telegram присылал и сообщения из групп,
+    # и события Telegram Business (business_connection, business_message и т.д.)
+    allowed_updates = [
+        "message",
+        "edited_message",
+        "callback_query",
+        "my_chat_member",
+        "chat_member",
+        "business_connection",
+        "business_message",
+        "edited_business_message",
+        "deleted_business_messages",
+    ]
+    await dp.start_polling(bot, allowed_updates=allowed_updates)
 
 
 if __name__ == "__main__":
