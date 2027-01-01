@@ -16,9 +16,11 @@ from aiogram.types import (
 )
 
 # Подключаем файлы из основной папки
+import ai_helper
+import curs_helper
 import glavno
-import teksteffect
 import media_tools
+import teksteffect
 
 # Подключаем модули из папки groups/
 from groups import callall as groups_callall
@@ -57,8 +59,9 @@ def get_start_menu() -> InlineKeyboardMarkup:
 
 dp = Dispatcher()
 
-# 1. Роутеры бизнес-бота (личные чаты / Автоматизация чатов)
-# Подключаем первыми и строго по business_message, чтобы не конфликтовали с группами
+# 1. Роутеры бизнес-бота и общих команд (.ai, .curs) — подключаем ПЕРВЫМИ
+dp.include_router(ai_helper.router)
+dp.include_router(curs_helper.router)
 dp.include_router(media_tools.router)
 dp.include_router(teksteffect.router)
 dp.include_router(glavno.router)
@@ -141,8 +144,6 @@ async def main():
     await set_bot_commands(bot)
     await bot.delete_webhook(drop_pending_updates=True)
 
-    # ВАЖНО: явно указываем allowed_updates, чтобы Telegram присылал и сообщения из групп,
-    # и события Telegram Business (business_connection, business_message и т.д.)
     allowed_updates = [
         "message",
         "edited_message",
