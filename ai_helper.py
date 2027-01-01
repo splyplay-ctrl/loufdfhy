@@ -13,37 +13,23 @@ router = Router()
 
 # Настройки из Railway Variables
 AI_API_KEY = os.getenv("AI_API_KEY", "")
-AI_API_URL = os.getenv("AI_API_URL", "https://api.openai.com/v1/chat/completions")
-AI_MODEL = os.getenv("AI_MODEL", "gpt-4o-mini")
+AI_API_URL = os.getenv("AI_API_URL", "https://api.apinex.bond/v1/chat/completions")
+AI_MODEL = os.getenv("AI_MODEL", "free/deepseek-v4.1-flash-1214")
 
 # Путь к Railway Volume (по умолчанию /data)
 VOLUME_DIR = os.getenv("VOLUME_PATH", "/data")
 os.makedirs(VOLUME_DIR, exist_ok=True)
 DB_PATH = os.path.join(VOLUME_DIR, "ai_cache.db")
 
-# Готовые шаблоны для .ai (можно вызывать: .ai шаблон [название] [текст])
+# Готовые шаблоны для .ai (в одну строку, с \n\n)
 AI_TEMPLATES: dict[str, str] = {
-    "кратко": "Сделай краткий и понятный пересказ этого текста в 3-5 пунктах:
-
-{text}",
-    "исправь": "Исправь орфографические, пунктуационные и грамматические ошибки в тексте. Верни только исправленный вариант:
-
-{text}",
-    "код": "Напиши чистый, рабочий код с краткими комментариями для следующей задачи:
-
-{text}",
-    "поясни": "Объясни максимально простыми словами, как для школьника:
-
-{text}",
-    "ответ": "Придумай вежливый, краткий и естественный ответ на это сообщение:
-
-{text}",
-    "идея": "Предложи 5 креативных и рабочих идей по следующей теме:
-
-{text}",
-    "перевод": "Переведи этот текст на русский язык (если он на русском — переведи на английский):
-
-{text}",
+    "кратко": "Сделай краткий и понятный пересказ этого текста в 3-5 пунктах:\n\n{text}",
+    "исправь": "Исправь орфографические, пунктуационные и грамматические ошибки в тексте. Верни только исправленный вариант:\n\n{text}",
+    "код": "Напиши чистый, рабочий код с краткими комментариями для следующей задачи:\n\n{text}",
+    "поясни": "Объясни максимально простыми словами, как для школьника:\n\n{text}",
+    "ответ": "Придумай вежливый, краткий и естественный ответ на это сообщение:\n\n{text}",
+    "идея": "Предложи 5 креативных и рабочих идей по следующей теме:\n\n{text}",
+    "перевод": "Переведи этот текст на русский язык (если он на русском — переведи на английский):\n\n{text}",
 }
 
 
@@ -98,6 +84,11 @@ async def ask_ai_api(prompt: str) -> str | None:
     if not AI_API_KEY:
         return None
 
+    # Автоматически добавляем /chat/completions, если в Variables указан только .../v1
+    url = AI_API_URL.rstrip("/")
+    if not url.endswith("/chat/completions"):
+        url = f"{url}/chat/completions"
+
     headers = {
         "Authorization": f"Bearer {AI_API_KEY}",
         "Content-Type": "application/json",
@@ -115,7 +106,7 @@ async def ask_ai_api(prompt: str) -> str | None:
     }
 
     async with aiohttp.ClientSession() as session:
-        async with session.post(AI_API_URL, headers=headers, json=payload, timeout=30) as resp:
+        async with session.post(url, headers=headers, json=payload, timeout=30) as resp:
             if resp.status != 200:
                 err_text = await resp.text()
                 logging.error(f"AI API error {resp.status}: {err_text}")
@@ -146,7 +137,6 @@ async def process_ai_request(message: Message):
     prompt_raw = parts[1].strip()
     prompt_lower = prompt_raw.lower()
 
-    # Показать список готовых шаблонов
     if prompt_lower in ("шаблоны", "список шаблонов"):
         lines = ["📋 <b>Готовые шаблоны для .ai:</b>\n"]
         for name, tpl in AI_TEMPLATES.items():
@@ -155,7 +145,6 @@ async def process_ai_request(message: Message):
         await message.reply("\n".join(lines), parse_mode="HTML")
         return
 
-    # Запуск по готовому шаблону
     if prompt_lower.startswith("шаблон "):
         tpl_parts = prompt_raw.split(maxsplit=2)
         if len(tpl_parts) < 3:
@@ -179,7 +168,6 @@ async def process_ai_request(message: Message):
 
     query_key = normalize_query(prompt)
 
-    # 1. Проверяем кэш в Railway Volume
     cached = get_cached_answer(query_key)
     if cached:
         await message.reply(
@@ -192,7 +180,6 @@ async def process_ai_request(message: Message):
         await message.reply("⚠️ <code>AI_API_KEY</code> не задан в Variables на Railway.", parse_mode="HTML")
         return
 
-    # 2. Если в кэше нет — спрашиваем ИИ и сохраняем в базу
     wait_msg = await message.reply("🤖 Думаю...")
     try:
         answer = await ask_ai_api(prompt)
@@ -214,13 +201,11 @@ async def process_ai_request(message: Message):
             pass
 
 
-# Личные чаты (Telegram Business)
 @router.business_message(F.text.func(lambda t: bool(t) and t.strip().lower().startswith(".ai")))
 async def cmd_ai_business(message: Message):
     await process_ai_request(message)
 
 
-# Группы и личка с ботом
 @router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
     F.text.func(lambda t: bool(t) and t.strip().lower().startswith(".ai")),
